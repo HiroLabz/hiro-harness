@@ -119,3 +119,15 @@ test('the test ratchet counts pytest tests', () => {
   assert.equal(scan.testFiles, 1);
   assert.equal(scan.testCases, 2);
 });
+
+test('tests inside installed packages are never counted', () => {
+  const cwd = project();
+  writeFileSync(join(cwd, '.gitignore'), '');
+  mkdirSync(join(cwd, 'node_modules/some-lib'), { recursive: true });
+  writeFileSync(join(cwd, 'node_modules/some-lib/a.test.js'), "it.skip('vendored', () => {});\n");
+  mkdirSync(join(cwd, 'api/.venv/lib'), { recursive: true });
+  writeFileSync(join(cwd, 'api/.venv/lib/test_x.py'), 'def test_x():\n    pass\n');
+  const scan = scanTests(cwd, loadConfig(cwd));
+  assert.equal(scan.testFiles, 0);
+  assert.deepEqual(scan.skips, []);
+});

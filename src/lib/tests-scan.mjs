@@ -29,6 +29,8 @@ export function isBrowserSpec(path, config) {
   return new RegExp(config.e2e.specPattern).test(path);
 }
 
+export const isVendored = (path) => /(^|\/)(node_modules|\.venv|\.next)\//.test(path);
+
 export function isTestFile(path, config) {
   return new RegExp(config.tests.filePattern).test(path);
 }
@@ -49,7 +51,8 @@ export function unexplainedSkips(source, path) {
 
 export function scanTests(root, config) {
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
-  const files = listed.out.split('\0').filter((path) => path && (isTestFile(path, config) || isBrowserSpec(path, config)));
+  // Installed packages carry their own tests, and a missing .gitignore line must not count them.
+  const files = listed.out.split('\0').filter((path) => path && !isVendored(path) && (isTestFile(path, config) || isBrowserSpec(path, config)));
   const capture = new RegExp(config.e2e.screenshotPattern);
   const axe = new RegExp(config.e2e.axePattern);
   let testCases = 0;
@@ -85,7 +88,7 @@ export function scanTestsAt(root, config, ref) {
   const blobs = [];
   for (const entry of listed.stdout.split('\0')) {
     const match = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(entry);
-    if (match && isTestFile(match[2], config)) blobs.push({ blob: match[1], path: match[2] });
+    if (match && !isVendored(match[2]) && isTestFile(match[2], config)) blobs.push({ blob: match[1], path: match[2] });
   }
   if (blobs.length === 0) return { testFiles: 0, testCases: 0 };
   const batch = spawnSync('git', ['cat-file', '--batch'], { cwd: root, input: `${blobs.map((entry) => entry.blob).join('\n')}\n`, maxBuffer: 1024 * 1024 * 1024 });

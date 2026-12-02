@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './git.mjs';
 import { matchesAny } from './glob.mjs';
-import { isBrowserSpec, isTestFile } from './tests-scan.mjs';
+import { isBrowserSpec, isTestFile, isVendored } from './tests-scan.mjs';
 
 // The commit trailer a person writes to say a branch's app change needs no spec change.
 export const E2E_WAIVER = 'E2E-Not-Needed';
@@ -18,7 +18,7 @@ export const WAIVER_LINE = new RegExp(`^${E2E_WAIVER}:[ \\t]*\\S.*$`, 'm');
 const PAGE_FILE = /(?:^|\/)app\/(?:(.*)\/)?page\.(?:[cm]?[jt]sx?|mdx)$/;
 
 function trackedFiles(root) {
-  return git(root, ['ls-files', '-co', '--exclude-standard', '-z']).out.split('\0').filter(Boolean);
+  return git(root, ['ls-files', '-co', '--exclude-standard', '-z']).out.split('\0').filter((path) => path && !isVendored(path));
 }
 
 // `web/src/app/(shop)/items/[id]/page.tsx` → `/items/[id]`. Route groups and parallel slots
