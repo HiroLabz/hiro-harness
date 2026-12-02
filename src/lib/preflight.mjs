@@ -1,0 +1,154 @@
+// Everything that has to be true for the harness to work in a checkout, as a list of checks.
+// `doctor` prints them, `install` runs them after `init`, and the harness-setup skill reads
+// them as JSON. Each check says what is wrong and the command or edit that fixes it, and
+// all of them run: a person sees every problem at once, not one per attempt.
+import { allDependencies } from './detect.mjs';
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CONFIG_FILE, HOOKS_PATH, LEGACY_HOOKS_PATH, loadConfig } from './config.mjs';
+
+export const PACKAGE_MANAGERS = {
+  pnpm: { lockfile: 'pnpm-lock.yaml', install: 'pnpm install', ci: 'pnpm install --frozen-lockfile', exec: 'pnpm exec', add: (spec, workspace) => `pnpm add -D${workspace ? ' -w' : ''} ${spec}` },
+  npm: { lockfile: 'package-lock.json', install: 'npm install', ci: 'npm ci', exec: 'npx', add: (spec) => `npm install -D ${spec}` },
+  // Yarn 1 refuses to add at a workspace root without -W; Yarn 2+ has no such flag.
+  yarn: { lockfile: 'yarn.lock', install: 'yarn install', ci: 'yarn install --frozen-lockfile', exec: 'yarn', add: (spec, workspace, classic) => `yarn add -D${workspace && classic ? ' -W' : ''} ${spec}` },
+  bun: { lockfile: 'bun.lock', install: 'bun install', ci: 'bun install --frozen-lockfile', exec: 'bunx', add: (spec) => `bun add -d ${spec}` },
+};
+
+export const GIT_HOOKS = ['pre-commit', 'commit-msg', 'pre-push'];
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// From the `packageManager` field, else the lockfile, else pnpm.
+export function detectPackageManager(root) {
+  const declared = readJson(join(root, 'package.json'))?.packageManager;
+  const named = typeof declared === 'string' ? declared.split('@')[0] : '';
+  if (PACKAGE_MANAGERS[named]) return named;
+  const byLockfile = Object.keys(PACKAGE_MANAGERS).find((name) => existsSync(join(root, PACKAGE_MANAGERS[name].lockfile)));
+  if (byLockfile) return byLockfile;
+  return existsSync(join(root, 'bun.lockb')) ? 'bun' : 'pnpm';
+}
+
+export const isYarnPnp = (root) => existsSync(join(root, '.pnp.cjs')) || existsSync(join(root, '.pnp.js'));
+
+function run(root, command, args) {
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8' });
+  return { ok: result.status === 0, out: (result.stdout ?? '').trim(), missing: result.error?.code === 'ENOENT' };
+}
+
+function executable(path) {
+  if (process.platform === 'win32') return existsSync(path);
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Where the git hooks are switched on: our shims, or calls to them from husky.
+function hooksPathCheck(root, configured) {
+  const value = run(root, 'git', ['config', '--get', 'core.hooksPath']).out;
+  if (configured === 'none') return { ok: true, message: 'git hooks are switched off in harness.config.json ("hooks": "none")' };
+  if (configured === 'integrate') {
+    const lefthookFile = ['lefthook.yml', 'lefthook.yaml', '.lefthook.yml'].find((name) => existsSync(join(root, name)));
+    if (lefthookFile && !existsSync(join(root, '.husky'))) {
+      const text = readFileSync(join(root, lefthookFile), 'utf8');
+      const absent = GIT_HOOKS.filter((hook) => !text.includes(`${HOOKS_PATH}/${hook}`));
+      // pre-push reads the refs being pushed on stdin, which lefthook passes only on request.
+      if (absent.length === 0 && !/use_stdin:\s*true/.test(text)) {
+        return { ok: false, message: `${lefthookFile} runs the harness's pre-push without use_stdin: true, so it sees no refs and checks nothing`, fix: `add "use_stdin: true" under the hiro-harness pre-push command in ${lefthookFile}` };
+      }
+      return absent.length === 0
+        ? { ok: true, message: `${lefthookFile} calls the harness's git hooks` }
+        : { ok: false, message: `${lefthookFile} does not call the harness's ${absent.join(', ')}`, fix: `add them to ${lefthookFile}: hiro-harness init prints the snippet` };
+    }
+    const missing = GIT_HOOKS.filter((hook) => {
+      const path = join(root, '.husky', hook);
+      return existsSync(join(root, '.husky')) && !(existsSync(path) && readFileSync(path, 'utf8').includes(`${HOOKS_PATH}/${hook}`));
+    });
+    return missing.length === 0
+      ? { ok: true, message: `git hooks run through the project's own hook manager (${value || 'husky/lefthook'})` }
+      : { ok: false, message: `.husky/ does not call the harness's ${missing.join(', ')}`, fix: 'hiro-harness init (it appends the calls)' };
+  }
+  if (value === HOOKS_PATH) return { ok: true, message: `core.hooksPath is ${HOOKS_PATH}` };
+  if (value === LEGACY_HOOKS_PATH) return { ok: false, message: `core.hooksPath is the old ${LEGACY_HOOKS_PATH}`, fix: 'hiro-harness init (it moves the hooks to .githooks)' };
+  return {
+    ok: false,
+    message: value ? `core.hooksPath is "${value}", so the harness's git hooks never run` : 'core.hooksPath is not set, so the git hooks are off in this checkout',
+    fix: value ? 'hiro-harness init --hooks integrate' : `git config core.hooksPath ${HOOKS_PATH}`,
+  };
+}
+
+export function checks(root) {
+  const results = [];
+  const add = (id, level, ok, message, fix) => results.push({ id, level, ok, message, ...(fix && !ok && { fix }) });
+
+  const major = Number(process.versions.node.split('.')[0]);
+  add('node', 'error', major >= 20, `node ${process.versions.node}${major >= 20 ? '' : ', and the harness needs 20 or later'}`, 'install Node 20 or later (nvm install 22)');
+
+  const gitVersion = run(root, 'git', ['--version']);
+  add('git', 'error', gitVersion.ok, gitVersion.ok ? gitVersion.out : 'git is not installed', 'install git');
+
+  const config = loadConfig(root);
+  add('config', 'error', !config.error, config.error ? config.error : `${CONFIG_FILE} loads`, 'hiro-harness install (or hiro-harness init) at the repository root');
+  const pm = config.packageManager ?? detectPackageManager(root);
+  const pmInfo = PACKAGE_MANAGERS[pm] ?? PACKAGE_MANAGERS.pnpm;
+
+  const bin = join(root, 'node_modules/hiro-harness/bin/hiro-harness.mjs');
+  add('installed', 'error', existsSync(bin), existsSync(bin) ? 'hiro-harness is installed in node_modules' : 'hiro-harness is not in node_modules', pmInfo.install);
+
+  add('yarn-pnp', 'error', !isYarnPnp(root), isYarnPnp(root) ? 'Yarn Plug\'n\'Play has no node_modules, and every hook runs the harness from there' : 'not Yarn Plug\'n\'Play', 'add "nodeLinker: node-modules" to .yarnrc.yml, then yarn install');
+
+  if (config.error) return results;
+
+  const hooks = hooksPathCheck(root, config.hooks);
+  add('hooks-path', 'error', hooks.ok, hooks.message, hooks.fix);
+  if (config.hooks !== 'none') {
+    const shims = GIT_HOOKS.filter((hook) => !executable(join(root, HOOKS_PATH, hook)));
+    add('hook-shims', 'error', shims.length === 0, shims.length === 0 ? `${HOOKS_PATH}/ has ${GIT_HOOKS.join(', ')}` : `missing or not executable in ${HOOKS_PATH}/: ${shims.join(', ')}`, 'hiro-harness init');
+  }
+
+  const settings = readJson(join(root, '.claude/settings.json'));
+  const wired = JSON.stringify(settings?.hooks ?? {}).includes('harness-hook.mjs');
+  add('claude-settings', 'error', wired, wired ? '.claude/settings.json runs the harness hooks' : '.claude/settings.json has no harness hooks', 'hiro-harness init');
+
+  const scripts = readJson(join(root, 'package.json'))?.scripts ?? {};
+  const missing = (config.verify.steps ?? [])
+    .map((step) => /^(?:pnpm|npm|yarn|bun) run ([\w:.-]+)/.exec(step.run ?? '')?.[1])
+    .filter((name) => name && !scripts[name]);
+  add('scripts', 'error', missing.length === 0, missing.length === 0 ? 'every verify step has its package.json script' : `verify runs scripts package.json does not have: ${missing.map((name) => `"${name}"`).join(', ')}`, `add the scripts to package.json, or change the steps in ${CONFIG_FILE}`);
+
+  if ((config.verify.steps ?? []).some((step) => /^uv\s/.test(step.run ?? ''))) {
+    const uv = run(root, 'uv', ['--version']).ok;
+    add('uv', 'error', uv, uv ? 'uv is installed, for the Python steps' : 'verify has Python steps that run uv, and uv is not on the PATH', 'install uv: https://docs.astral.sh/uv/getting-started/installation/');
+  }
+
+  const base = config.branches.base;
+  const hasBase = run(root, 'git', ['rev-parse', '--verify', '-q', `refs/heads/${base}`]).ok || run(root, 'git', ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}`]).ok;
+  add('base-branch', 'error', hasBase, hasBase ? `base branch "${base}" exists` : `base branch "${base}" does not exist yet`, `git branch ${base} && git push -u origin ${base}, or set branches.base in ${CONFIG_FILE}`);
+
+  if (config.e2e.requireScreenshots) {
+    // In a workspace, Playwright is usually a dependency of its own package (e2e/).
+    const has = Boolean(allDependencies(root)['@playwright/test']) || existsSync(join(root, 'node_modules/@playwright/test'));
+    add('playwright', 'error', has, has ? '@playwright/test is installed' : 'this is a web app, so verify needs Playwright tests with screenshots, and @playwright/test is not installed', pm === 'npm' ? 'npm init playwright@latest' : `${pm} create playwright`);
+  }
+
+  const gh = run(root, 'gh', ['auth', 'status']);
+  add('gh', 'warn', gh.ok, gh.missing ? 'the GitHub CLI is not installed; only `pr` needs it' : gh.ok ? 'gh is signed in' : 'gh is not signed in; only `pr` needs it', gh.missing ? 'install gh (https://cli.github.com)' : 'gh auth login');
+
+  if (pm === 'pnpm') {
+    const declared = Boolean(readJson(join(root, 'package.json'))?.packageManager);
+    add('package-manager-field', 'warn', declared, declared ? 'package.json declares packageManager' : 'CI installs pnpm from package.json\'s "packageManager" field, which is missing', 'add "packageManager": "pnpm@<version>" to package.json');
+  }
+  const workflow = existsSync(join(root, '.github/workflows/verify.yml'));
+  add('workflow', 'warn', workflow, workflow ? '.github/workflows/verify.yml exists' : 'no CI workflow: nothing is the authority', 'hiro-harness init');
+  return results;
+}

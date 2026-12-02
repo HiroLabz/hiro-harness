@@ -1,0 +1,58 @@
+# CI is the authority: it runs the full verify, the same command as a developer's machine.
+# Installed by hiro-harness; the project's to edit. Add the services your tests need (a
+# database, a cache) under `services:` in the verify job; keep the harness steps as they are.
+#
+# In GitHub, require the "gate" check on the protected branches. It fails when verify fails,
+# is skipped or is cancelled, so a run that never finished can't count as green.
+name: Verify
+
+on:
+  pull_request:
+    branches: [{{PROTECTED_LIST}}]
+  push:
+    branches: [{{PROTECTED_LIST}}]
+
+permissions:
+  contents: read
+
+# One run per pull request: a new push cancels the older run. Pushes to protected branches
+# are never cancelled, so every merge gets its own verdict.
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The ratchet compares test counts with where this branch left its base.
+          fetch-depth: 0
+      # If the hiro-harness repository is private, the install needs a token that can read
+      # it: add a HARNESS_TOKEN secret (a fine-grained token with read access to that
+      # repository's contents) and uncomment this step.
+      # - name: Access to the private hiro-harness repository
+      #   run: git config --global url."https://x-access-token:${{ secrets.HARNESS_TOKEN }}@github.com/".insteadOf "https://github.com/"
+{{SETUP}}
+      - name: Pull request rules
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: node node_modules/hiro-harness/bin/hiro-harness.mjs check-pr
+      - name: Verify
+        run: node node_modules/hiro-harness/bin/hiro-harness.mjs verify --check{{ARTIFACTS}}
+
+  gate:
+    needs: [verify]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        run: |
+          if [ "${{ needs.verify.result }}" != 'success' ]; then
+            echo "verify: ${{ needs.verify.result }}. This is not green."
+            exit 1
+          fi

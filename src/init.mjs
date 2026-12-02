@@ -1,0 +1,485 @@
+// `hiro-harness init`: sets a project up for the harness, new or existing. Run it again
+// after upgrading the package: it refreshes what the harness owns and leaves the rest.
+//
+//   hiro-harness init [project-dir] [--dry-run] [--preset nextjs|react-vite|node|react-native|library]
+//                      [--pm pnpm|npm|yarn|bun] [--base <branch>] [--hooks auto|githooks|integrate|none]
+//
+// `hiro-harness install` is the usual way in: it asks, adds the dependency, then runs this.
+//
+// --dry-run prints what would change and writes nothing: no file, no `git init`, no git config.
+//
+// No harness code is copied into the project beyond two launchers: the hooks, verify and
+// the git hook rules run from the installed package. What init writes:
+//   replaced on every run
+//     the block between the hiro-harness markers in AGENTS.md and CLAUDE.md
+//     the harness's hook entries in .claude/settings.json, and .claude/harness-hook.mjs
+//     the git hook shims in .githooks/ (and, with hooks: integrate, a line in .husky/*)
+//     the Claude Code skills' SKILL.md files (harness-setup, verify-app, maintain-docs)
+//   created once, then the project's to edit
+//     harness.config.json, harness.baseline.json, .github/pull_request_template.md,
+//     .github/workflows/verify.yml, docs/agents/README.md, .claude/skills/verify-app/app.md,
+//     the verify, verify:changed, verify:staged, verify:fast, pr and prepare scripts
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BASELINE_FILE, CONFIG_FILE, DEFAULTS, HOOKS_PATH, LEGACY_HOOKS_PATH, loadConfig, script } from './lib/config.mjs';
+import { allDependencies, detectBase, detectStack, pythonProjects, pythonSteps } from './lib/detect.mjs';
+import { GIT_HOOKS, PACKAGE_MANAGERS, detectPackageManager } from './lib/preflight.mjs';
+import { scanTests } from './lib/tests-scan.mjs';
+
+const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const TEMPLATES = join(PACKAGE_ROOT, 'templates');
+const { name: PACKAGE, version: VERSION } = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8'));
+const BLOCK = /<!-- hiro-harness:start[\s\S]*?<!-- hiro-harness:end -->\n?/;
+const PR_TEMPLATE = '.github/pull_request_template.md';
+const SETTINGS = '.claude/settings.json';
+
+// Presets whose product is seen in a browser: Playwright tests with screenshots are required.
+const BROWSER_PRESETS = ['nextjs', 'react-vite'];
+
+// Each preset is the list of package.json scripts verify runs, in order. `fast: false`
+// marks a slow step that `verify --fast` skips. The suggestion is printed when the
+// project has no such script yet.
+const PRESETS = {
+  nextjs: [
+    { name: 'typecheck', suggest: 'tsc --noEmit' },
+    { name: 'lint', suggest: 'eslint .' },
+    { name: 'test', suggest: 'vitest run' },
+    { name: 'build', suggest: 'next build', fast: false },
+    // The browser proof: Playwright against the running app.
+    { name: 'test:e2e', suggest: 'playwright test', fast: false },
+  ],
+  'react-vite': [
+    { name: 'typecheck', suggest: 'tsc --noEmit' },
+    { name: 'lint', suggest: 'eslint .' },
+    { name: 'test', suggest: 'vitest run' },
+    { name: 'build', suggest: 'vite build', fast: false },
+    { name: 'test:e2e', suggest: 'playwright test', fast: false },
+  ],
+  node: [
+    { name: 'typecheck', suggest: 'tsc --noEmit' },
+    { name: 'lint', suggest: 'eslint .' },
+    { name: 'test', suggest: 'vitest run' },
+    { name: 'build', suggest: 'tsc -p tsconfig.json', fast: false },
+  ],
+  library: [
+    { name: 'typecheck', suggest: 'tsc --noEmit' },
+    { name: 'lint', suggest: 'eslint .' },
+    { name: 'test', suggest: 'vitest run' },
+    { name: 'build', suggest: 'tsc -p tsconfig.json', fast: false },
+  ],
+  'react-native': [
+    { name: 'typecheck', suggest: 'tsc --noEmit' },
+    { name: 'lint', suggest: 'eslint .' },
+    { name: 'test', suggest: 'jest' },
+  ],
+};
+
+function die(message) {
+  console.error(`hiro-harness: ${message}`);
+  process.exit(1);
+}
+
+const args = process.argv.slice(2);
+function option(name) {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+}
+const VALUE_OPTIONS = ['--preset', '--pm', '--base', '--hooks'];
+const positional = args.filter((arg, index) => !arg.startsWith('--') && !VALUE_OPTIONS.includes(args[index - 1]));
+if (positional.length > 1 || args.includes('--help')) {
+  die('usage: hiro-harness init [project-dir] [--dry-run] [--preset <preset>] [--pm pnpm|npm|yarn|bun] [--base <branch>] [--hooks auto|githooks|integrate|none]');
+}
+const dryRun = args.includes('--dry-run');
+const target = resolve(positional[0] ?? '.');
+if (!existsSync(join(target, 'package.json'))) {
+  die(`${target} has no package.json. Scaffold the app first (create-next-app, create-expo-app, your server starter), add ${PACKAGE} as a dev dependency, then run init.`);
+}
+
+const report = [];
+const notes = [];
+const PAST = { create: 'created', update: 'updated', set: 'set', keep: 'kept' };
+// One report line: what happened or, in a dry run, what would.
+function log(verb, text) {
+  const label = verb === 'keep' ? (dryRun ? 'keep' : 'kept') : dryRun ? `would ${verb}` : PAST[verb];
+  report.push(`${label.padEnd(dryRun ? 14 : 9)}${text}`);
+}
+function git(gitArgs) {
+  const result = spawnSync('git', gitArgs, { cwd: target, encoding: 'utf8' });
+  return { ok: result.status === 0, out: (result.stdout ?? '').trim() };
+}
+const has = (path) => existsSync(join(target, path));
+const read = (path) => readFileSync(join(target, path), 'utf8');
+function write(path, content) {
+  if (dryRun) return;
+  mkdirSync(dirname(join(target, path)), { recursive: true });
+  writeFileSync(join(target, path), content);
+}
+function createOnce(path, content) {
+  if (has(path)) {
+    log('keep', path);
+    return;
+  }
+  write(path, content);
+  log('create', path);
+}
+function readJson(path) {
+  try {
+    return JSON.parse(read(path));
+  } catch (error) {
+    return die(`${path} is not valid JSON: ${error.message}`);
+  }
+}
+function fill(text, values) {
+  return text.replace(/\{\{([A-Z0-9_]+)\}\}/g, (whole, key) => values[key] ?? whole);
+}
+const template = (name) => readFileSync(join(TEMPLATES, name), 'utf8');
+
+// --- git -------------------------------------------------------------------------------------
+const top = git(['rev-parse', '--show-toplevel']);
+const isRepo = top.ok;
+if (!isRepo) {
+  if (!dryRun && !git(['init', '-b', 'main']).ok) die('could not run `git init` in the project directory.');
+  log('create', 'a git repository on branch main (`git init -b main`)');
+} else if (realpathSync(top.out) !== realpathSync(target)) {
+  die(`run init at the repository root: ${top.out}`);
+}
+
+// --- what kind of project is this? -----------------------------------------------------------
+const pkg = readJson('package.json');
+// In a monorepo the framework is a dependency of a workspace package, not of the root.
+const dependencies = allDependencies(target);
+const pm = option('--pm') ?? detectPackageManager(target);
+if (!PACKAGE_MANAGERS[pm]) die(`unknown package manager "${pm}". Use one of: ${Object.keys(PACKAGE_MANAGERS).join(', ')}.`);
+
+const preset = option('--preset') ?? detectStack(target);
+if (!PRESETS[preset]) die(`unknown preset "${preset}". Use one of: ${Object.keys(PRESETS).join(', ')}.`);
+
+if (!{ ...pkg.dependencies, ...pkg.devDependencies }[PACKAGE]) {
+  notes.push(`${PACKAGE} is not a dev dependency of this project yet. The hooks, the git hooks and the scripts all run it from node_modules, so add it before anything else.`);
+}
+
+// --- how the git hooks are switched on -------------------------------------------------------
+// githooks: core.hooksPath is .githooks. integrate: the project's own hook manager (husky,
+// lefthook, a hooks folder of its own) calls the shims. none: no git hooks.
+const currentHooksPath = git(['config', '--get', 'core.hooksPath']).out;
+const husky = has('.husky');
+const lefthook = ['lefthook.yml', 'lefthook.yaml', '.lefthook.yml'].some(has);
+const ownHooksPath = currentHooksPath && currentHooksPath !== HOOKS_PATH && currentHooksPath !== LEGACY_HOOKS_PATH;
+const HOOK_MODES = ['githooks', 'integrate', 'none'];
+const hooksOption = option('--hooks');
+if (hooksOption && ![...HOOK_MODES, 'auto'].includes(hooksOption)) die(`unknown --hooks "${hooksOption}". Use one of: auto, ${HOOK_MODES.join(', ')}.`);
+const detectedHooks = husky || lefthook || ownHooksPath ? 'integrate' : 'githooks';
+
+// --- harness.config.json ---------------------------------------------------------------------
+const python = pythonProjects(target);
+for (const project of python) {
+  const where = project.dir === '.' ? 'the root' : `${project.dir}/`;
+  if (!project.uv) notes.push(`${where} is a Python project without a uv.lock, so verify has no steps for it. Run \`uv lock\` there and run init again, or add its checks as steps in ${CONFIG_FILE}.`);
+  else if (pythonSteps(project).length === 0) notes.push(`${where} is a uv project that lists none of pytest, ruff, ty or mypy, so verify has no steps for it. Add them (\`uv add --dev pytest ruff ty\`) and run init again.`);
+}
+const base = option('--base') ?? detectBase(target);
+const freshConfig = {
+  preset,
+  packageManager: pm,
+  issuePattern: DEFAULTS.issuePattern,
+  branches: {
+    ...DEFAULTS.branches,
+    base,
+    protected: [...new Set([...DEFAULTS.branches.protected, base])],
+  },
+  commit: DEFAULTS.commit,
+  hooks: hooksOption && hooksOption !== 'auto' ? hooksOption : detectedHooks,
+  e2e: { ...DEFAULTS.e2e, requireScreenshots: BROWSER_PRESETS.includes(preset) },
+  verify: {
+    steps: [
+      ...PRESETS[preset].map(({ name, fast }) => ({
+        name,
+        run: `${pm} run ${name}`,
+        ...(fast === false && { tier: 'full' }),
+      })),
+      // Python services beside the JavaScript (a FastAPI `api/`): their own uv steps.
+      ...python.filter((project) => project.uv).flatMap(pythonSteps),
+    ],
+  },
+  stopHook: DEFAULTS.stopHook,
+};
+const hadConfig = has(CONFIG_FILE);
+createOnce(CONFIG_FILE, `${JSON.stringify(freshConfig, null, 2)}\n`);
+// An existing config is the project's and wins. Otherwise use the one just made (kept in
+// memory, because a dry run wrote nothing to read back).
+const config = hadConfig ? loadConfig(target) : { ...structuredClone(DEFAULTS), ...freshConfig };
+if (config.error) die(config.error);
+// A --hooks flag on a later run changes the mode, and is recorded.
+if (hadConfig && hooksOption && hooksOption !== 'auto' && config.hooks !== hooksOption) {
+  config.hooks = hooksOption;
+  const saved = readJson(CONFIG_FILE);
+  write(CONFIG_FILE, `${JSON.stringify({ ...saved, hooks: hooksOption }, null, 2)}\n`);
+  log('update', `${CONFIG_FILE} (hooks: ${hooksOption})`);
+} else if (hadConfig && !readJson(CONFIG_FILE).hooks) {
+  config.hooks = detectedHooks;
+}
+
+// --- AGENTS.md and CLAUDE.md -----------------------------------------------------------------
+const values = {
+  VERSION,
+  BASE: config.branches.base,
+  TYPES_PATTERN: config.branches.types.map((type) => `${type}/*`).join(', '),
+  TYPE_EXAMPLE: config.branches.types[0],
+  PROTECTED: config.branches.protected.join(', '),
+  PROTECTED_LIST: config.branches.protected.join(', '),
+  COMMIT_TYPES: config.commit.types.map((type) => `\`${type}\``).join(', '),
+  MAX_HEADER: String(config.commit.maxHeaderLength),
+  VERIFY: script(config, 'verify'),
+  VERIFY_FAST: script(config, 'verify:fast'),
+  VERIFY_CHANGED: script(config, 'verify:changed'),
+  VERIFY_STAGED: script(config, 'verify:staged'),
+  PM: pm,
+  PR: script(config, 'pr'),
+  E2E: script(config, 'test:e2e'),
+  EXEC: PACKAGE_MANAGERS[pm].exec,
+  SCREENSHOT_DIR: config.e2e.screenshotDir,
+};
+const browser = config.e2e.requireScreenshots;
+// The sections that only apply where the product is seen in a browser.
+values.BROWSER_RULE = browser ? fill(template('AGENTS.browser.md'), values) : '';
+values.BROWSER_STEP = browser ? ' Everything a user can see has a Playwright test and a screenshot.' : '';
+values.SCREENSHOTS_SECTION = browser ? template('pull_request_screenshots.md') : '';
+
+// Replaces the managed block, or adds it to a file that has none. `fresh` is the whole
+// file for a project that doesn't have one yet.
+function upsertBlock(path, block, fresh) {
+  if (!has(path)) {
+    write(path, fresh);
+    log('create', path);
+    return;
+  }
+  const current = read(path);
+  if (BLOCK.test(current)) {
+    write(path, current.replace(BLOCK, () => block));
+    log('update', `${path} (the managed block; the rest is untouched)`);
+  } else {
+    write(path, `${current.trimEnd()}\n\n${block}`);
+    log('update', `${path} (add the managed block at the end; the rest is untouched)`);
+  }
+}
+
+const agentsBlock = fill(template('AGENTS.block.md'), values);
+upsertBlock('AGENTS.md', agentsBlock, template('AGENTS.skeleton.md').replace('{{BLOCK}}\n', () => agentsBlock));
+
+let claudeBlock = fill(template('CLAUDE.block.md'), values);
+if (has('CLAUDE.md') && /^@AGENTS\.md\s*$/m.test(read('CLAUDE.md').replace(BLOCK, ''))) {
+  // The project already imports AGENTS.md itself.
+  claudeBlock = claudeBlock.replace('@AGENTS.md\n\n', '');
+}
+upsertBlock('CLAUDE.md', claudeBlock, `# Claude Code notes\n\n${claudeBlock}`);
+
+// --- the Claude Code skills ------------------------------------------------------------------
+// A skill's SKILL.md is the harness's: it carries a marker and is replaced on every run. A
+// skill of the same name that the project wrote itself has no marker, and is kept.
+const MANAGED_SKILL = '<!-- hiro-harness:managed';
+for (const skill of ['verify-app', 'maintain-docs', 'harness-setup']) {
+  const path = `.claude/skills/${skill}/SKILL.md`;
+  const existed = has(path);
+  if (existed && !read(path).includes(MANAGED_SKILL)) {
+    log('keep', `${path} (the project's own skill of that name)`);
+    notes.push(`The project already has its own "${skill}" skill, so the harness's was not written. To take the harness's, remove ${path} and run init again.`);
+    continue;
+  }
+  write(path, fill(template(`skills/${skill}/SKILL.md`), values));
+  log(existed ? 'update' : 'create', path);
+}
+// The project's half of verify-app: how this app is started, signed in to and inspected.
+const APP_NOTES = '.claude/skills/verify-app/app.md';
+if (!has(APP_NOTES)) {
+  notes.push(`Fill in ${APP_NOTES}: how to start this app, who to sign in as, and how to read what an action saved. The verify-app skill reads it before it drives anything.`);
+}
+createOnce(APP_NOTES, template('skills/verify-app/app.md'));
+
+// --- .claude/settings.json and its launcher ---------------------------------------------------
+// Every hook runs `node .claude/harness-hook.mjs <name>`: a committed launcher that runs the
+// installed package, and knows what to do in a checkout that doesn't have it yet. Plain
+// node, so the commands need no POSIX shell tests.
+const installCommand = PACKAGE_MANAGERS[pm].install;
+const LAUNCHER = '.claude/harness-hook.mjs';
+const existedLauncher = has(LAUNCHER);
+write(LAUNCHER, fill(template('harness-hook.mjs'), { INSTALL: installCommand }));
+log(existedLauncher ? 'update' : 'create', `${LAUNCHER} (runs the installed package for each Claude Code hook)`);
+const run = (name) => `node "\${CLAUDE_PROJECT_DIR:-.}/${LAUNCHER}" ${name}`;
+const entry = (command, extra) => ({ type: 'command', command, ...extra });
+const OURS = {
+  SessionStart: [{ hooks: [entry(run('session-start'), { timeout: 30 })] }],
+  UserPromptSubmit: [{ hooks: [entry(run('user-prompt'), { timeout: 10 })] }],
+  PreToolUse: [
+    { matcher: 'Bash', hooks: [entry(run('bash-guard'), { timeout: 10 })] },
+    { matcher: 'Write|Edit|MultiEdit', hooks: [entry(run('edit-guard'), { timeout: 10 })] },
+  ],
+  Stop: [{ hooks: [entry(run('stop'), { timeout: 1800, statusMessage: 'Running verify on what this session changed...' })] }],
+};
+
+const hadSettings = has(SETTINGS);
+const settings = hadSettings ? readJson(SETTINGS) : {};
+settings.hooks ??= {};
+const isOurs = (hook) => /node_modules\/hiro-harness\/|\.claude\/harness-hook\.mjs/.test(String(hook.command ?? ''));
+for (const [event, groups] of Object.entries(OURS)) {
+  // Drop an earlier init's entries, keep everyone else's, then add the current ones.
+  const others = (settings.hooks[event] ?? [])
+    .map((group) => ({ ...group, hooks: (group.hooks ?? []).filter((hook) => !isOurs(hook)) }))
+    .filter((group) => group.hooks.length > 0);
+  settings.hooks[event] = [...others, ...groups];
+}
+write(SETTINGS, `${JSON.stringify(settings, null, 2)}\n`);
+log(hadSettings ? 'update' : 'create', `${SETTINGS} (the harness hooks; other settings and hooks are untouched)`);
+
+// --- the pull request template, CI and the area-docs starter ---------------------------------
+if (has(PR_TEMPLATE)) {
+  const missing = ['Acceptance criteria', 'AI review', ...(browser ? ['Screenshots'] : [])].filter((heading) => !new RegExp(`^##\\s+${heading}\\s*$`, 'im').test(read(PR_TEMPLATE)));
+  if (missing.length > 0) {
+    notes.push(`${PR_TEMPLATE} is the project's own and is kept, but \`${script(config, 'pr')}\` needs these sections in a PR body: ${missing.map((heading) => `"## ${heading}"`).join(', ')}. Add them to the template (the harness's version is node_modules/${PACKAGE}/templates/pull_request_template.md).`);
+  }
+}
+createOnce(PR_TEMPLATE, fill(template('pull_request_template.md'), values));
+
+const nodeVersion = has('.nvmrc') ? 'node-version-file: .nvmrc' : 'node-version: lts/*';
+const setupNode = (cache) => `      - uses: actions/setup-node@v4\n        with:\n          ${nodeVersion}${cache ? `\n          cache: ${cache}` : ''}`;
+const setup = {
+  pnpm: `      - uses: pnpm/action-setup@v4\n${setupNode('pnpm')}`,
+  npm: setupNode('npm'),
+  yarn: setupNode('yarn'),
+  bun: `      - uses: oven-sh/setup-bun@v2\n${setupNode()}`,
+}[pm];
+const browsers = browser ? `\n      - name: Playwright browsers\n        run: ${PACKAGE_MANAGERS[pm].exec} playwright install --with-deps chromium` : '';
+const artifacts = browser
+  ? `\n      - name: Screenshots and traces\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          name: playwright\n          path: |\n            test-results/\n            playwright-report/\n          if-no-files-found: ignore`
+  : '';
+createOnce('.github/workflows/verify.yml', fill(template('verify.workflow.yml'), { ...values, SETUP: `${setup}\n      - run: ${PACKAGE_MANAGERS[pm].ci}${browsers}`, ARTIFACTS: artifacts }));
+createOnce('docs/agents/README.md', template('agents-README.md'));
+
+// --- package.json ----------------------------------------------------------------------------
+const wanted = {
+  verify: 'hiro-harness verify',
+  'verify:changed': 'hiro-harness verify --changed',
+  'verify:staged': 'hiro-harness verify --staged',
+  'verify:fast': 'hiro-harness verify --fast',
+  pr: 'hiro-harness pr',
+};
+// Runs on every install, so a fresh clone gets the git hooks switched on. Plain git, so a
+// production install or a Docker build without the package (or without .git) still passes.
+const PREPARE = `git config core.hooksPath ${HOOKS_PATH} || exit 0`;
+if (config.hooks === 'githooks') wanted.prepare = PREPARE;
+pkg.scripts ??= {};
+// The pre-0.4 prepare script needed the package installed; replace it.
+const replaced = pkg.scripts.prepare === 'hiro-harness setup' && wanted.prepare ? ['prepare'] : [];
+if (replaced.length > 0) delete pkg.scripts.prepare;
+const added = Object.keys(wanted).filter((name) => !(name in pkg.scripts));
+for (const name of added) pkg.scripts[name] = wanted[name];
+if (added.length > 0) {
+  write('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+  log('update', `package.json (${replaced.length > 0 ? 'replace' : 'add'} scripts: ${added.join(', ')})`);
+}
+for (const [name, command] of Object.entries(wanted)) {
+  if (pkg.scripts[name] === command) continue;
+  notes.push(
+    name === 'prepare'
+      ? `package.json already has a "prepare" script. Add \`${PREPARE}\` to it (after a \`;\`), so a fresh clone gets the git hooks switched on.`
+      : `package.json already has a "${name}" script that is not the harness's. The harness's messages and docs say \`${script(config, name)}\`, so point "${name}" at \`${command}\`${name.startsWith('verify') ? ` (the old gate can become a step in ${CONFIG_FILE})` : ''}.`,
+  );
+}
+for (const { name, suggest } of PRESETS[preset]) {
+  if (config.verify.steps.some((step) => step.run === `${pm} run ${name}`) && !pkg.scripts[name]) {
+    notes.push(`verify runs \`${pm} run ${name}\`, and package.json has no "${name}" script, so verify fails until it does. A usual one for this stack: "${name}": "${suggest}". Or edit the step in ${CONFIG_FILE}.`);
+  }
+}
+if (browser) {
+  if (!dependencies['@playwright/test']) {
+    notes.push(`This is a web app, so the harness requires Playwright tests with screenshots, and @playwright/test is not installed. Add it (${PACKAGE_MANAGERS[pm].exec === 'npx' ? 'npm init playwright@latest' : `${pm} create playwright`}), keep the specs under e2e/, and make sure test-results/ is in .gitignore.`);
+  }
+}
+const harnessSpec = String({ ...pkg.dependencies, ...pkg.devDependencies }[PACKAGE] ?? '');
+if (/^(github:|git\+|git@|https:\/\/github\.com)/.test(harnessSpec)) {
+  notes.push(`${PACKAGE} is installed from git (${harnessSpec}). If that repository is private, CI can't install it until it has a token: add a HARNESS_TOKEN secret and uncomment the step in .github/workflows/verify.yml that uses it.`);
+}
+if (pm === 'pnpm' && !pkg.packageManager) {
+  notes.push('CI installs pnpm from package.json\'s "packageManager" field, which is missing. Add it, for example "packageManager": "pnpm@<version>".');
+}
+
+// --- the git hooks ---------------------------------------------------------------------------
+// The shims in .githooks/ are the harness's and are rewritten every run. What switches them
+// on depends on the mode.
+if (config.hooks !== 'none') {
+  for (const hook of GIT_HOOKS) {
+    const path = `${HOOKS_PATH}/${hook}`;
+    const existed = has(path);
+    write(path, fill(template('githooks/shim.sh'), { HOOK: hook, INSTALL: installCommand }));
+    if (!dryRun) chmodSync(join(target, path), 0o755);
+    if (!existed) log('create', path);
+  }
+}
+if (config.hooks === 'githooks') {
+  if (!currentHooksPath || currentHooksPath === LEGACY_HOOKS_PATH) {
+    if (!dryRun) git(['config', 'core.hooksPath', HOOKS_PATH]);
+    log('set', `git config core.hooksPath ${HOOKS_PATH}`);
+  } else if (currentHooksPath !== HOOKS_PATH) {
+    notes.push(`This repository already uses git hooks from "${currentHooksPath}", so the harness's are not switched on. Run \`hiro-harness init --hooks integrate\` to call them from there.`);
+  }
+} else if (config.hooks === 'integrate') {
+  if (husky) {
+    for (const hook of GIT_HOOKS) {
+      const path = `.husky/${hook}`;
+      const line = `sh ${HOOKS_PATH}/${hook} "$@"`;
+      const current = has(path) ? read(path) : '';
+      if (current.includes(`${HOOKS_PATH}/${hook}`)) continue;
+      write(path, current ? `${current.trimEnd()}\n${line}\n` : `${line}\n`);
+      if (!dryRun) chmodSync(join(target, path), 0o755);
+      log(current ? 'update' : 'create', `${path} (calls ${HOOKS_PATH}/${hook})`);
+    }
+  } else if (lefthook) {
+    notes.push(`lefthook runs this repository's git hooks. Add the harness's to lefthook.yml:\n${GIT_HOOKS.map((hook) => `      ${hook}:\n        commands:\n          hiro-harness:\n            run: sh ${HOOKS_PATH}/${hook}${hook === 'commit-msg' ? ' {1}' : ''}${hook === 'pre-push' ? '\n            use_stdin: true' : ''}`).join('\n')}`);
+  } else if (currentHooksPath) {
+    notes.push(`Git hooks come from "${currentHooksPath}". Add one line to each of ${GIT_HOOKS.map((hook) => `${currentHooksPath}/${hook}`).join(', ')}: \`sh ${HOOKS_PATH}/<hook-name> "$@"\`.`);
+  }
+}
+
+// --- the test baseline -----------------------------------------------------------------------
+if (!has(BASELINE_FILE)) {
+  const scan = scanTests(target, config);
+  // Specs written before the harness arrived are recorded, not failed: the screenshot rule
+  // holds every new spec, and this list only gets shorter.
+  const exempt = browser ? { screenshotExempt: scan.withoutScreenshot } : {};
+  // Only what a person decides lives here; the test counts are measured at the base branch.
+  write(BASELINE_FILE, `${JSON.stringify({ ...exempt, drops: [] }, null, 2)}\n`);
+  if (browser && scan.withoutScreenshot.length > 0) {
+    notes.push(`${scan.withoutScreenshot.length} existing Playwright specs capture no screenshot. They are listed as exempt in ${BASELINE_FILE}; every new spec must capture one, and a spec leaves the list when it gains one.`);
+  }
+  // Test files are listed through git, so a dry run on a folder that isn't a repository
+  // yet can't count them.
+  const counted = isRepo || !dryRun ? `${scan.testFiles} test files, ${scan.testCases} test cases today` : 'counted once the repository exists';
+  log('create', `${BASELINE_FILE} (recorded drops and screenshot exemptions; ${counted})`);
+  if (scan.skips.length > 0) {
+    notes.push(`${scan.skips.length} tests are skipped or focused with no recorded reason, so verify fails until each is fixed or carries \`// harness-allow: <reason>\`. Run \`${script(config, 'verify')}\` for the list.`);
+  }
+}
+
+if (['biome.json', 'biome.jsonc', '.prettierrc', '.prettierrc.json', 'prettier.config.js', 'prettier.config.mjs'].some(has)) {
+  notes.push(`This project has a formatter. Run it once over ${CONFIG_FILE}, ${BASELINE_FILE} and ${SETTINGS}: they are the project's files now and were written as plain two-space JSON.`);
+}
+const branchExists = (branch) => git(['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).ok || git(['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`]).ok;
+if (!branchExists(config.branches.base)) {
+  notes.push(`The base branch "${config.branches.base}" doesn't exist yet, and issue branches are cut from it: create and push it, or set branches.base in ${CONFIG_FILE}.`);
+}
+const missingProtected = config.branches.protected.filter((branch) => branch !== config.branches.base && !branchExists(branch));
+if (missingProtected.length > 0) {
+  notes.push(`Protected branches that don't exist yet: ${missingProtected.join(', ')}. They are guarded once they exist; remove any this project won't use from branches.protected in ${CONFIG_FILE}.`);
+}
+
+console.log(`hiro-harness ${VERSION} ${dryRun ? 'DRY RUN, nothing was written, for' : 'set up in'} ${target}\npreset: ${preset}   package manager: ${pm}\n`);
+console.log(report.map((line) => `  ${line}`).join('\n'));
+if (notes.length > 0) console.log(`\nBefore the first issue:\n${notes.map((note) => `  - ${note}`).join('\n')}`);
+console.log(
+  '\nNext:\n' +
+    '  1. Fill in the project sections of AGENTS.md: what this is, layout, conventions that look like bugs. (Claude Code: /harness-setup does this and 2.)\n' +
+    `  2. Run \`${PACKAGE_MANAGERS[pm].exec} hiro-harness doctor\`, then \`${script(config, 'verify')}\` until it exits 0.\n` +
+    `  3. Commit what init wrote: ${CONFIG_FILE}, ${BASELINE_FILE}, AGENTS.md, CLAUDE.md, .claude/, ${config.hooks === 'none' ? '' : `${HOOKS_PATH}/, `}${config.hooks === 'integrate' && husky ? '.husky/, ' : ''}.github/, docs/agents/, package.json and the lockfile.\n` +
+    '  4. In GitHub, protect the protected branches and require the "gate" check.',
+);

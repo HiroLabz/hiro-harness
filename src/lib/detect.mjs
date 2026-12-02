@@ -1,0 +1,164 @@
+// What kind of project is this? Read by `init` and `install`, from files only: nothing here
+// runs the project's tools.
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { HOOKS_PATH, LEGACY_HOOKS_PATH } from './config.mjs';
+import { detectPackageManager, isYarnPnp } from './preflight.mjs';
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function git(root, args) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  return { ok: result.status === 0, out: (result.stdout ?? '').trim() };
+}
+
+// The workspace globs: pnpm-workspace.yaml's `packages:` list, else package.json's
+// `workspaces` (an array, or yarn's { packages }), else apps/* and packages/*.
+export function workspaceGlobs(root) {
+  const yaml = join(root, 'pnpm-workspace.yaml');
+  if (existsSync(yaml)) {
+    const globs = [];
+    let inPackages = false;
+    for (const line of readFileSync(yaml, 'utf8').split('\n')) {
+      if (/^packages:\s*$/.test(line)) inPackages = true;
+      else if (/^\S/.test(line)) inPackages = false;
+      else if (inPackages) {
+        const match = /^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/.exec(line);
+        if (match && !match[1].startsWith('!')) globs.push(match[1]);
+      }
+    }
+    return globs;
+  }
+  const workspaces = readJson(join(root, 'package.json'))?.workspaces;
+  const list = Array.isArray(workspaces) ? workspaces : workspaces?.packages;
+  return Array.isArray(list) ? list : ['apps/*', 'packages/*'];
+}
+
+// The package.json of every workspace package. Globs are `dir`, `dir/*` or `dir/**`.
+export function workspacePackages(root) {
+  const dirs = new Set();
+  for (const glob of workspaceGlobs(root)) {
+    const clean = glob.replace(/\/+$/, '');
+    const wild = /\/\*\*?$/.test(clean);
+    const base = clean.replace(/\/\*\*?$/, '');
+    if (base.includes('*')) continue;
+    if (!wild) {
+      dirs.add(base);
+      continue;
+    }
+    const absolute = join(root, base);
+    if (!existsSync(absolute) || !statSync(absolute).isDirectory()) continue;
+    for (const name of readdirSync(absolute)) dirs.add(join(base, name));
+  }
+  return [...dirs].map((dir) => readJson(join(root, dir, 'package.json'))).filter(Boolean);
+}
+
+export function allDependencies(root) {
+  const pkg = readJson(join(root, 'package.json')) ?? {};
+  return Object.assign({}, ...[pkg, ...workspacePackages(root)].flatMap((one) => [one.dependencies, one.devDependencies]));
+}
+
+export function detectStack(root) {
+  const deps = allDependencies(root);
+  if (deps.next) return 'nextjs';
+  if (deps['react-native'] || deps.expo) return 'react-native';
+  if (deps.vite && (deps.react || deps.vue || deps.svelte || deps['solid-js'])) return 'react-vite';
+  return 'node';
+}
+
+const branchExists = (root, name) =>
+  git(root, ['rev-parse', '--verify', '-q', `refs/heads/${name}`]).ok || git(root, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${name}`]).ok;
+
+// The team's flow cuts issue branches from development. A repository without one uses its
+// remote's default branch, else development (init then notes that it doesn't exist yet).
+export function detectBase(root) {
+  if (branchExists(root, 'development')) return 'development';
+  const head = git(root, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD']);
+  if (head.ok && head.out.startsWith('origin/')) return head.out.slice('origin/'.length);
+  return 'development';
+}
+
+function onPath(command) {
+  const result = spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { encoding: 'utf8' });
+  return result.status === 0;
+}
+
+export function detect(root) {
+  const hooksPath = git(root, ['config', '--get', 'core.hooksPath']).out;
+  const husky = existsSync(join(root, '.husky'));
+  const lefthook = ['lefthook.yml', 'lefthook.yaml', '.lefthook.yml'].some((name) => existsSync(join(root, name)));
+  const own = hooksPath && hooksPath !== HOOKS_PATH && hooksPath !== LEGACY_HOOKS_PATH;
+  return {
+    pm: detectPackageManager(root),
+    workspace: existsSync(join(root, 'pnpm-workspace.yaml')) || Boolean(readJson(join(root, 'package.json'))?.workspaces),
+    stack: detectStack(root),
+    base: detectBase(root),
+    hooks: husky || lefthook || own ? 'integrate' : 'githooks',
+    husky,
+    lefthook,
+    yarnPnp: isYarnPnp(root),
+    branch: git(root, ['symbolic-ref', '--short', '-q', 'HEAD']).out,
+    hasCommits: git(root, ['rev-parse', '--verify', '-q', 'HEAD']).ok,
+    hasClaude: onPath('claude'),
+  };
+}
+
+// Python projects run with uv: a pyproject.toml beside a uv.lock, at the root or in a
+// top-level folder (a monorepo's `api/`). Which checks they can run is read from the
+// pyproject's text: the tools it lists as dependencies.
+export function pythonProjects(root) {
+  const dirs = ['.'];
+  for (const name of readdirSync(root)) {
+    if (name.startsWith('.') || name === 'node_modules') continue;
+    try {
+      if (statSync(join(root, name)).isDirectory()) dirs.push(name);
+    } catch {
+      // a broken link: not a project
+    }
+  }
+  const found = [];
+  for (const dir of dirs) {
+    const pyproject = join(root, dir, 'pyproject.toml');
+    if (!existsSync(pyproject)) continue;
+    const text = readFileSync(pyproject, 'utf8');
+    const listed = (tool) => new RegExp(`["'\\s]${tool}(?:[\\[<>=~!;\\s"']|$)`, 'm').test(text);
+    found.push({
+      dir,
+      uv: existsSync(join(root, dir, 'uv.lock')),
+      pytest: listed('pytest'),
+      ruff: listed('ruff'),
+      ty: listed('ty'),
+      mypy: listed('mypy'),
+    });
+  }
+  return found;
+}
+
+// The verify steps for one uv project. Commands that take {files} use --project, which
+// keeps the working directory at the root so the paths git reports still resolve; the
+// others run inside the project with --directory, where pytest and the type checker find
+// their config and imports.
+export function pythonSteps(project) {
+  const { dir } = project;
+  const at = dir === '.' ? '' : `${dir}/`;
+  const label = dir === '.' ? 'py' : dir;
+  const inside = dir === '.' ? 'uv run' : `uv run --directory ${dir}`;
+  const fromRoot = dir === '.' ? 'uv run' : `uv run --project ${dir}`;
+  const py = [`${at}**/*.py`];
+  const steps = [];
+  if (project.ruff) {
+    steps.push({ name: `${label}:lint`, run: `${fromRoot} ruff check ${dir}`, changed: `${fromRoot} ruff check {files}`, staged: `${fromRoot} ruff check {files}`, paths: py });
+    steps.push({ name: `${label}:format`, run: `${fromRoot} ruff format --check ${dir}`, changed: `${fromRoot} ruff format --check {files}`, staged: `${fromRoot} ruff format --check {files}`, paths: py });
+  }
+  if (project.ty) steps.push({ name: `${label}:typecheck`, run: `${inside} ty check`, paths: [`${at}**`] });
+  else if (project.mypy) steps.push({ name: `${label}:typecheck`, run: `${inside} mypy .`, paths: [`${at}**`] });
+  if (project.pytest) steps.push({ name: `${label}:test`, run: `${inside} pytest`, paths: [`${at}**`] });
+  return steps;
+}
