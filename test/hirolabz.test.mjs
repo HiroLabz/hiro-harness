@@ -127,6 +127,8 @@ test('tests inside installed packages are never counted', () => {
   writeFileSync(join(cwd, 'node_modules/some-lib/a.test.js'), "it.skip('vendored', () => {});\n");
   mkdirSync(join(cwd, 'api/.venv/lib'), { recursive: true });
   writeFileSync(join(cwd, 'api/.venv/lib/test_x.py'), 'def test_x():\n    pass\n');
+  mkdirSync(join(cwd, '.claude/skills/audit'), { recursive: true });
+  writeFileSync(join(cwd, '.claude/skills/audit/validate.test.cjs'), "test('a skill of its own', () => {});\n");
   const scan = scanTests(cwd, loadConfig(cwd));
   assert.equal(scan.testFiles, 0);
   assert.deepEqual(scan.skips, []);

@@ -29,7 +29,7 @@ export function isBrowserSpec(path, config) {
   return new RegExp(config.e2e.specPattern).test(path);
 }
 
-export const isVendored = (path) => /(^|\/)(node_modules|\.venv|\.next)\//.test(path);
+export const isVendored = (path) => /(^|\/)(node_modules|\.venv|\.next|\.claude\/skills)\//.test(path);
 
 export function isTestFile(path, config) {
   return new RegExp(config.tests.filePattern).test(path);
