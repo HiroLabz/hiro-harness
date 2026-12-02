@@ -81,7 +81,9 @@ is the authority: red in CI is not done, whatever happened locally.
 Test counts are compared with the base branch: a branch may add tests, never lose them.
 There is nothing to commit for it. On the lines a branch adds, no `TODO`, `FIXME`, `XXX`
 or `HACK` comment and no comment that switches a check off (`istanbul ignore`,
-`@ts-ignore`): unfinished work is an issue, not a comment.
+`@ts-ignore`, `eslint-disable`, `# noqa`, `# type: ignore`): unfinished work is an issue,
+not a comment.
+{{STANDARDS}}
 
 **Never game the checks.** No `.skip`, `.only` or `.todo`, no deleted test, no weakened
 assertion, no lowered baseline, budget or threshold, no rule switched off to get past the

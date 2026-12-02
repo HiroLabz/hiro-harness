@@ -2,7 +2,7 @@
 // `doctor` prints them, `install` runs them after `init`, and the harness-setup skill reads
 // them as JSON. Each check says what is wrong and the command or edit that fixes it, and
 // all of them run: a person sees every problem at once, not one per attempt.
-import { allDependencies } from './detect.mjs';
+import { allDependencies, pythonProjects, workspacePackageDirs } from './detect.mjs';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -139,6 +139,39 @@ export function checks(root) {
     // In a workspace, Playwright is usually a dependency of its own package (e2e/).
     const has = Boolean(allDependencies(root)['@playwright/test']) || existsSync(join(root, 'node_modules/@playwright/test'));
     add('playwright', 'error', has, has ? '@playwright/test is installed' : 'this is a web app, so verify needs Playwright tests with screenshots, and @playwright/test is not installed', pm === 'npm' ? 'npm init playwright@latest' : `${pm} create playwright`);
+  }
+
+  if (config.e2e.requireAxe) {
+    const axe = Boolean(allDependencies(root)['@axe-core/playwright']);
+    add('axe', 'error', axe, axe ? '@axe-core/playwright is installed, for the axe check in every spec' : 'verify requires an axe check in every spec with a screenshot, and @axe-core/playwright is not installed', 'add @axe-core/playwright as a dev dependency of the package that holds the e2e specs');
+  }
+
+  // The standards ask for strict settings; these say when a project has drifted from them.
+  for (const { dir, pkg } of [{ dir: '.', pkg: readJson(join(root, 'package.json')) }, ...workspacePackageDirs(root)]) {
+    if (!pkg) continue;
+    const tsconfig = readJson(join(root, dir, 'tsconfig.json'));
+    if (!tsconfig) continue;
+    const options = tsconfig.compilerOptions ?? {};
+    const wanted = ['strict', 'noUncheckedIndexedAccess', 'noImplicitOverride', 'noFallthroughCasesInSwitch'].filter((key) => options[key] !== true);
+    const where = dir === '.' ? 'tsconfig.json' : `${dir}/tsconfig.json`;
+    add(`tsconfig:${dir}`, 'warn', wanted.length === 0, wanted.length === 0 ? `${where} is strict` : `${where} does not set ${wanted.join(', ')}`, 'set them to true in compilerOptions (docs/agents/standards/typescript.md), then fix what the compiler reports');
+    const eslint = ['eslint.config.mjs', 'eslint.config.js', 'eslint.config.ts'].map((name) => join(root, dir, name)).find(existsSync);
+    if (eslint) {
+      const typed = /strictTypeChecked|recommendedTypeChecked|projectService/.test(readFileSync(eslint, 'utf8'));
+      add(`eslint:${dir}`, 'warn', typed, typed ? `${dir === '.' ? '' : `${dir}/`}ESLint lints with type information` : `${dir === '.' ? '' : `${dir}/`}ESLint has no type-checked rules`, 'add typescript-eslint strictTypeChecked with parserOptions.projectService (docs/agents/standards/typescript.md)');
+    }
+  }
+  for (const project of pythonProjects(root)) {
+    const text = readFileSync(join(root, project.dir, 'pyproject.toml'), 'utf8');
+    const where = project.dir === '.' ? 'pyproject.toml' : `${project.dir}/pyproject.toml`;
+    if (project.ruff) {
+      const selects = /^\s*(?:extend-)?select\s*=/m.test(text);
+      add(`ruff:${project.dir}`, 'warn', selects, selects ? `${where} selects its Ruff rules` : `${where} runs Ruff with its default rules only`, 'add the [tool.ruff.lint] select list from docs/agents/standards/python.md');
+    }
+    if (project.pytest) {
+      const floor = /--cov-fail-under|fail_under\s*=/.test(text);
+      add(`coverage:${project.dir}`, 'warn', floor, floor ? `${where} sets a coverage floor` : `${where} has no coverage floor`, 'add pytest-cov and --cov-fail-under to [tool.pytest.ini_options] addopts (docs/agents/standards/python.md)');
+    }
   }
 
   const gh = run(root, 'gh', ['auth', 'status']);

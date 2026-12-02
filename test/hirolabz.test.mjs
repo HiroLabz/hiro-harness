@@ -1,7 +1,7 @@
 // What hiro-harness adds to the harness it was forked from: ClickUp task ids, and Python
 // (uv, pytest, ruff, ty) beside the JavaScript.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { commentProblems } from '../src/lib/comments.mjs';
@@ -79,6 +79,36 @@ test('init adds uv steps for a Python project beside the web app', () => {
   assert.deepEqual(byName['api:lint'].paths, ['api/**/*.py']);
   assert.equal(byName['api:test'].run, 'uv run --directory api pytest');
   assert.equal(byName['api:typecheck'].run, 'uv run --directory api ty check');
+
+  // A web app with an API: the e2e suite is held to both.
+  const { e2e } = readJson(cwd, 'harness.config.json');
+  assert.equal(e2e.requireAxe, true);
+  assert.equal(e2e.pageRoutes, true);
+  assert.equal(e2e.requireSpecUpdate, true);
+  assert.deepEqual(e2e.appPaths, ['src/**', 'app/**', 'components/**', 'api/**/*.py', 'worker/**/*.py'].filter((glob) => glob !== 'worker/**/*.py'));
+  assert.equal(e2e.apiRoutesCommand, null, 'the API names no FastAPI entrypoint and has no app/main.py');
+  for (const file of ['docs/agents/standards/typescript.md', 'docs/agents/standards/python.md', '.claude/skills/e2e-tests/SKILL.md', '.claude/skills/e2e-tests/e2e.md']) {
+    assert.ok(existsSync(join(cwd, file)), file);
+  }
+  const agents = readFileSync(join(cwd, 'AGENTS.md'), 'utf8');
+  assert.match(agents, /docs\/agents\/standards\/typescript\.md` and `docs\/agents\/standards\/python\.md/);
+  assert.match(agents, /Every route has a spec\.\*\* Each page route is opened by a spec/);
+  assert.match(agents, /E2E-Not-Needed: <reason>/);
+  assert.doesNotMatch(agents + readFileSync(join(cwd, 'CLAUDE.md'), 'utf8') + readFileSync(join(cwd, '.claude/skills/e2e-tests/SKILL.md'), 'utf8'), /\{\{/);
+  assert.match(readFileSync(join(cwd, 'CLAUDE.md'), 'utf8'), /`e2e-tests`/);
+});
+
+test('a FastAPI entrypoint gives verify the command that reads the API routes', () => {
+  const cwd = scratch();
+  git(cwd, 'init', '-q', '-b', 'main');
+  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies: { next: '16.0.0' }, devDependencies: { 'hiro-harness': '0.1.0' } });
+  mkdirSync(join(cwd, 'api/app'), { recursive: true });
+  writeFileSync(join(cwd, 'api/pyproject.toml'), '[project]\nname = "api"\ndependencies = ["fastapi[standard]"]\n\n[tool.fastapi]\nentrypoint = "app.main:app"\n');
+  writeFileSync(join(cwd, 'api/uv.lock'), '');
+  addPackage(cwd);
+  const init = harness(cwd, 'init');
+  assert.equal(init.status, 0, init.stderr);
+  assert.equal(readJson(cwd, 'harness.config.json').e2e.apiRoutesCommand, 'uv run --directory api python -c "import json; from app.main import app; print(json.dumps(app.openapi()))"');
 });
 
 test('the test ratchet counts pytest tests', () => {

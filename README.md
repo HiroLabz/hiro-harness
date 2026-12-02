@@ -26,6 +26,8 @@ or open a pull request without it.
 - [ClickUp task ids](#clickup-task-ids)
 - [Python services (uv)](#python-services-uv)
 - [Browser proof: Playwright and screenshots](#browser-proof-playwright-and-screenshots)
+- [Keeping the e2e suite current](#keeping-the-e2e-suite-current)
+- [Coding standards](#coding-standards)
 - [Claude Code skills](#claude-code-skills)
 - [Commands](#commands)
 - [Configuration](#configuration)
@@ -49,7 +51,9 @@ or open a pull request without it.
 | `pr` | Opens the pull request only when a full verify passed the pushed tree, and attaches the proof |
 | CI workflow | Runs the same verify, and checks the branch, the title and the test baseline. CI is the authority |
 | `AGENTS.md` block | The workflow, written for the agent: six steps, branch and commit rules, testing standards, definition of done |
-| Claude Code skills | `harness-setup` finishes an install; `verify-app` proves a change in the running app with screenshots; `maintain-docs` brings the docs back in line with the code |
+| E2E rules | Every page route and API path has a spec, app changes come with spec changes, and every screenshot comes with an axe check |
+| Standards | `docs/agents/standards/typescript.md` and `python.md`: HiroLabz's rules for code, which `AGENTS.md` points the agent at and `doctor` checks the settings of |
+| Claude Code skills | `harness-setup` finishes an install; `verify-app` proves a change in the running app with screenshots; `e2e-tests` keeps the Playwright suite complete and current; `maintain-docs` brings the docs back in line with the code |
 | `doctor`, `report` | `doctor` lists every setup problem with its fix; `report` lists what the hooks refused, repeats first |
 
 It works on a new project and on an existing one. Next.js, Vite web apps, Node (Fastify or any server)
@@ -326,6 +330,51 @@ The rule is on for the `nextjs` preset and off for `node` and `react-native`, be
 Playwright drives a browser, not a native app. Turn it on or off with
 `e2e.requireScreenshots` in `harness.config.json`.
 
+## Keeping the e2e suite current
+
+A web app's Playwright suite is held to the app, so it can't fall behind. `init` switches
+these on for the `nextjs` and `react-vite` presets:
+
+| Rule | What verify does | The exception |
+|---|---|---|
+| Every page route has a spec | Lists each App Router `page.*` route no spec opens (`page.goto('/items')`) | Routes without a spec at adoption are listed in `routesExempt` in `harness.baseline.json`; the list only gets shorter |
+| Every API path has a spec | Runs `e2e.apiRoutesCommand`, which prints the OpenAPI document (for FastAPI, `init` writes it from `[tool.fastapi] entrypoint`), and lists each path no spec calls | The same `routesExempt` list |
+| App changes come with spec changes | Fails a branch that changes a file under `e2e.appPaths` (the web packages' `src/`, `app/`, `components/` and the Python services' code) and no spec | A person adds a commit with the trailer `E2E-Not-Needed: <reason>`. The bash guard refuses it from the agent, and the reviewer sees it in the history |
+| Every screenshot comes with an axe check | Lists each spec that captures a screenshot and runs no `@axe-core/playwright` check | `// harness-allow-no-axe: <reason>` in the spec, or `axeExempt` at adoption |
+
+Routes are matched from the strings in the specs: a literal path, or a template such as
+`` `${API_URL}/items/${id}` ``, where `${…}` stands for any value. A dynamic segment (`[id]`,
+`{item_id}`, `[...slug]`) matches any value. A route the spec builds some other way doesn't
+count, so specs write paths out.
+
+The `e2e-tests` skill is how the agent meets the rules: the layout (`e2e/fixtures.ts`,
+`e2e/tests/<area>/<feature>.spec.ts`), role locators and web-first assertions, data made
+through the API on an e2e database of its own, signing in once with `storageState`, the
+`checkPage` fixture that takes the screenshot and runs axe in one call, production builds
+and `--fail-on-flaky-tests` in CI, and how to debug a failure without retries. Its project
+half, `.claude/skills/e2e-tests/e2e.md`, says how this project's e2e stack starts and what
+data it has.
+
+## Coding standards
+
+`init` writes `docs/agents/standards/typescript.md`, and `python.md` when the project has a
+Python service. They are created once and then belong to the project. `AGENTS.md` tells the
+agent to read the one for the language it changes. They cover compiler and lint settings,
+types, errors, module boundaries, Next.js App Router, FastAPI and SQLModel, tests and the
+generated API client.
+
+`doctor` warns when a project has drifted from the settings they ask for:
+
+| Warning | Fix |
+|---|---|
+| A `tsconfig.json` without `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `noFallthroughCasesInSwitch` | Set them, then fix what the compiler reports |
+| An ESLint config without type-checked rules | typescript-eslint `strictTypeChecked` with `projectService` |
+| A `pyproject.toml` that runs Ruff on its default rules | The `[tool.ruff.lint] select` list from `python.md` |
+| A pytest setup with no coverage floor | `pytest-cov` and `--cov-fail-under` in `addopts` |
+
+The comments rule backs them up on added lines: no `eslint-disable`, `biome-ignore`,
+`@ts-ignore`, `# noqa` or `# type: ignore` without a person's `harness-allow: <reason>`.
+
 ## Claude Code skills
 
 `init` sets up two project skills under `.claude/skills/`, so every Claude Code session in
@@ -427,8 +476,14 @@ keeps the pass.
   "e2e": {
     "requireScreenshots": true,
     "specPattern": "(^|/)e2e/.*\\.(spec|test)\\.[cm]?[jt]sx?$|\\.e2e\\.[cm]?[jt]sx?$",
-    "screenshotPattern": "\\.screenshot\\(|toHaveScreenshot\\(",
-    "screenshotDir": "test-results/screenshots"
+    "screenshotPattern": "\\.screenshot\\(|toHaveScreenshot\\(|checkPage\\(",
+    "screenshotDir": "test-results/screenshots",
+    "requireAxe": true,
+    "axePattern": "AxeBuilder|checkA11y|checkPage\\(|expectAccessible|toPassAxe",
+    "pageRoutes": true,
+    "apiRoutesCommand": "uv run --directory api python -c \"import json; from app.main import app; print(json.dumps(app.openapi()))\"",
+    "requireSpecUpdate": true,
+    "appPaths": ["web/src/**", "web/app/**", "web/components/**", "api/**/*.py"]
   },
   "verify": {
     "steps": [
@@ -455,6 +510,10 @@ keeps the pass.
 | `e2e.specPattern` | Which files are Playwright specs |
 | `e2e.screenshotPattern` | What counts as capturing a screenshot. Extend it if a shared helper takes them |
 | `e2e.screenshotDir` | Where the docs and messages tell the agent to save them |
+| `e2e.requireAxe`, `e2e.axePattern` | Every spec that captures a screenshot runs an axe check, and what counts as one |
+| `e2e.pageRoutes` | Every Next.js App Router page route is opened by a spec |
+| `e2e.apiRoutesCommand` | A command printing the API's OpenAPI document; every path in it is called by a spec |
+| `e2e.requireSpecUpdate`, `e2e.appPaths` | A branch that changes these files changes a spec too, unless a person waives it |
 | `tests.filePattern` | Which files the ratchet and the skip check read |
 | `verify.steps` | The project's checks. Each is a `name` and a `run` command, and optionally: `tier: "full"` (CI and full runs only; the old `"fast": false` means the same), `paths` (globs: the step runs in the changed tier only when a changed file matches), `changed` and `staged` (cheaper commands for those tiers, with `{files}`) |
 | `verify.fullRunTriggers` | Globs whose change makes `--changed` a full run. Default: lockfiles, `package.json`, `tsconfig*.json`, `*.config.*`, `.env*`, `harness.config.json`, `.nvmrc` |
@@ -499,6 +558,8 @@ for any tool. CI is the authority.
 | Playwright specs capture screenshots | | | verify |
 | No skipping the hooks | Refuses `--no-verify` (also inside `bash -c` and `eval`) and changes to `core.hooksPath` | | |
 | A pull request carries its proof | Refuses `gh pr create` | | |
+| Every route has an e2e spec; every screenshot has an axe check | | | verify |
+| App changes come with e2e spec changes | Refuses an `E2E-Not-Needed:` commit | | verify, against the merge base |
 
 Every refusal is logged; `hiro-harness report` shows the repeats. `pr` refuses unless all
 of these hold: a full or changed verify passed the exact tree; the tree is

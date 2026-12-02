@@ -1,0 +1,152 @@
+// The rules that keep the e2e suite in step with the app: axe beside every screenshot,
+// every route visited by a spec, and app changes that come with spec changes.
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { mentionedPaths, pageRoute, routePattern } from '../src/lib/e2e-coverage.mjs';
+import { commitAll, git, harness, hook, project, readJson, writeJson } from './support.mjs';
+
+const SHOT = "await page.screenshot({ path: 'test-results/screenshots/CU-86abc123/x.png' });";
+const AXE = "expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);";
+
+function withE2e(cwd, e2e) {
+  const config = readJson(cwd, 'harness.config.json');
+  writeJson(cwd, 'harness.config.json', { ...config, e2e: { ...config.e2e, ...e2e } });
+}
+
+function spec(cwd, name, body) {
+  mkdirSync(join(cwd, 'e2e'), { recursive: true });
+  writeFileSync(join(cwd, 'e2e', name), body);
+}
+
+test('page routes come from the App Router folders', () => {
+  assert.equal(pageRoute('web/src/app/page.tsx'), '/');
+  assert.equal(pageRoute('web/src/app/(shop)/items/[id]/page.tsx'), '/items/[id]');
+  assert.equal(pageRoute('app/@modal/settings/page.mdx'), '/settings');
+  assert.equal(pageRoute('app/_parts/page.tsx'), null, 'a private folder is not a route');
+  assert.equal(pageRoute('app/(.)photo/page.tsx'), null, 'an intercepting route is not its own page');
+  assert.equal(pageRoute('node_modules/x/app/page.tsx'), null);
+  assert.equal(pageRoute('web/src/app/layout.tsx'), null);
+});
+
+test('specs mention paths in strings and templates', () => {
+  const source = [
+    "await page.goto('/items?sort=new');",
+    'await request.get(`${API_URL}/items/${id}`);',
+    'await request.post("http://localhost:8000/health");',
+    "const label = 'Items';",
+  ].join('\n');
+  assert.deepEqual(mentionedPaths(source).sort(), ['/health', '/items', '/items/~']);
+  assert.ok(routePattern('/items/[id]').test('/items/~'));
+  assert.ok(routePattern('/items/{item_id}').test('/items/42'));
+  assert.ok(!routePattern('/items/[id]').test('/items'));
+  assert.ok(routePattern('/docs/[...slug]').test('/docs/a/b'));
+  assert.ok(routePattern('/shop/[[...slug]]').test('/shop'));
+  assert.ok(routePattern('/').test('/'));
+});
+
+test('a spec with a screenshot runs axe, or records why not', () => {
+  const cwd = project();
+  withE2e(cwd, { requireAxe: true });
+  spec(cwd, 'home.spec.ts', `test('home', async ({ page }) => { await page.goto('/'); ${SHOT} });\n`);
+  const missing = harness(cwd, 'verify');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /accessibility: FAILED\n {2}e2e\/home\.spec\.ts/);
+  spec(cwd, 'home.spec.ts', `test('home', async ({ page }) => { await page.goto('/'); ${SHOT} ${AXE} });\n`);
+  const passed = harness(cwd, 'verify');
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /accessibility: PASSED/);
+  spec(cwd, 'chart.spec.ts', `// harness-allow-no-axe: a canvas chart axe cannot read\ntest('chart', async ({ page }) => { ${SHOT} });\n`);
+  assert.equal(harness(cwd, 'verify').status, 0);
+});
+
+test('every page route is visited by a spec, and older gaps are exempt until covered', () => {
+  const cwd = project();
+  withE2e(cwd, { pageRoutes: true });
+  mkdirSync(join(cwd, 'src/app/items/[id]'), { recursive: true });
+  writeFileSync(join(cwd, 'src/app/page.tsx'), 'export default function Home() { return null; }\n');
+  writeFileSync(join(cwd, 'src/app/items/[id]/page.tsx'), 'export default function Item() { return null; }\n');
+  spec(cwd, 'home.spec.ts', `test('home', async ({ page }) => { await page.goto('/'); ${SHOT} });\n`);
+
+  const missing = harness(cwd, 'verify');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /e2e routes: FAILED\n {2}page \/items\/\[id\]/);
+
+  spec(cwd, 'item.spec.ts', `test('item', async ({ page }) => { await page.goto(\`/items/\${id}\`); ${SHOT} });\n`);
+  const covered = harness(cwd, 'verify');
+  assert.equal(covered.status, 0, covered.stderr);
+  assert.match(covered.stdout, /e2e routes: PASSED \(2 pages, 0 API paths/);
+
+  // A route listed at adoption is exempt, and leaves the list once a spec visits it.
+  writeFileSync(join(cwd, 'e2e/item.spec.ts'), `test('item', async ({ page }) => { ${SHOT} });\n`);
+  writeJson(cwd, 'harness.baseline.json', { ...readJson(cwd, 'harness.baseline.json'), routesExempt: ['page /items/[id]'] });
+  const exempt = harness(cwd, 'verify');
+  assert.equal(exempt.status, 0, exempt.stderr);
+  assert.match(exempt.stdout, /1 older routes are exempt/);
+  writeFileSync(join(cwd, 'e2e/item.spec.ts'), `test('item', async ({ page }) => { await page.goto('/items/1'); ${SHOT} });\n`);
+  assert.equal(harness(cwd, 'verify').status, 0);
+  assert.deepEqual(readJson(cwd, 'harness.baseline.json').routesExempt, []);
+});
+
+test('every API path from the OpenAPI document is called by a spec', () => {
+  const cwd = project();
+  writeFileSync(join(cwd, 'openapi.mjs'), "console.log(JSON.stringify({ openapi: '3.1.0', paths: { '/health': {}, '/items/{item_id}': {} } }));\n");
+  withE2e(cwd, { apiRoutesCommand: 'node openapi.mjs' });
+  spec(cwd, 'api.spec.ts', "// harness-allow-no-screenshot: JSON only\ntest('health', async ({ request }) => { await request.get(`${API_URL}/health`); });\n");
+  const missing = harness(cwd, 'verify');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /e2e routes: FAILED\n {2}api \/items\/\{item_id\}/);
+  spec(cwd, 'items.spec.ts', "// harness-allow-no-screenshot: JSON only\ntest('item', async ({ request }) => { await request.get(`${API_URL}/items/${created.id}`); });\n");
+  const covered = harness(cwd, 'verify');
+  assert.equal(covered.status, 0, covered.stderr);
+  assert.match(covered.stdout, /0 pages, 2 API paths/);
+
+  withE2e(cwd, { apiRoutesCommand: 'node missing.mjs' });
+  assert.match(harness(cwd, 'verify').stderr, /e2e routes: FAILED\n`node missing\.mjs` exited/);
+});
+
+test('a branch that changes app code changes a spec, unless a person waived it', () => {
+  const cwd = project();
+  withE2e(cwd, { requireSpecUpdate: true, appPaths: ['src/**'] });
+  spec(cwd, 'home.spec.ts', `test('home', async ({ page }) => { ${SHOT} });\n`);
+  commitAll(cwd, 'test: add the home spec');
+  git(cwd, 'switch', '-q', 'development');
+  git(cwd, 'merge', '-q', '--ff-only', 'feature/ABC-123-add-thing');
+  git(cwd, 'switch', '-q', '-c', 'feature/CU-86abc123-change-home');
+
+  mkdirSync(join(cwd, 'src'));
+  writeFileSync(join(cwd, 'src/home.tsx'), 'export const title = "Home";\n');
+  const alone = harness(cwd, 'verify', ['--changed']);
+  assert.equal(alone.status, 1);
+  assert.match(alone.stderr, /e2e spec update: FAILED\n {2}src\/home\.tsx/);
+  assert.match(alone.stderr, /E2E-Not-Needed: <reason>/);
+
+  writeFileSync(join(cwd, 'e2e/home.spec.ts'), `test('home shows its title', async ({ page }) => { ${SHOT} });\n`);
+  const withSpec = harness(cwd, 'verify', ['--changed']);
+  assert.equal(withSpec.status, 0, withSpec.stderr);
+  assert.match(withSpec.stdout, /e2e spec update: PASSED \(app changes come with spec changes\)/);
+
+  git(cwd, 'checkout', '-q', '--', 'e2e/home.spec.ts');
+  commitAll(cwd, 'refactor(home): name the title\n\nE2E-Not-Needed: the title moved to a constant; nothing a user sees changed');
+  const waived = harness(cwd, 'verify', ['--changed']);
+  assert.equal(waived.status, 0, waived.stderr);
+  assert.match(waived.stdout, /waived: E2E-Not-Needed: the title moved/);
+});
+
+test('the agent cannot write the waiver into a commit', () => {
+  const cwd = project();
+  for (const command of [
+    'git commit -m "refactor: x" -m "E2E-Not-Needed: internal"',
+    'git commit --trailer "E2E-Not-Needed: internal" -m "refactor: x"',
+    "git commit -F - <<'EOF'\nrefactor: x\n\nE2E-Not-Needed: internal\nEOF",
+  ]) {
+    const result = hook(cwd, 'bash-guard', { tool_input: { command } });
+    assert.equal(result.status, 2, command);
+    assert.match(result.stderr, /person's decision/);
+  }
+  writeFileSync(join(cwd, 'msg.txt'), 'refactor: x\n\nE2E-Not-Needed: internal\n');
+  assert.equal(hook(cwd, 'bash-guard', { tool_input: { command: 'git commit -F msg.txt' } }).status, 2);
+  assert.equal(hook(cwd, 'bash-guard', { tool_input: { command: 'git log --grep "E2E-Not-Needed:"' } }).status, 0);
+  assert.equal(hook(cwd, 'bash-guard', { tool_input: { command: 'git commit -m "feat(home): add title"' } }).status, 0);
+});

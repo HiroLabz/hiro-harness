@@ -40,9 +40,14 @@ if (before.ok && existsSync(join(root, BASELINE))) {
   try {
     const was = JSON.parse(before.out);
     const now = JSON.parse(readFileSync(join(root, BASELINE), 'utf8'));
-    const newlyExempt = (now.screenshotExempt ?? []).filter((file) => !(was.screenshotExempt ?? []).includes(file));
-    if (newlyExempt.length > 0) {
-      problems.push(`${BASELINE} exempts more Playwright specs from screenshots than on ${base}: ${newlyExempt.join(', ')}. The list only gets shorter: capture a screenshot in each.`);
+    const LISTS = {
+      screenshotExempt: 'exempts more Playwright specs from screenshots',
+      axeExempt: 'exempts more Playwright specs from the axe check',
+      routesExempt: 'exempts more routes from e2e coverage',
+    };
+    for (const [key, what] of Object.entries(LISTS)) {
+      const added = (now[key] ?? []).filter((entry) => !(was[key] ?? []).includes(entry));
+      if (added.length > 0) problems.push(`${BASELINE} ${what} than on ${base}: ${added.join(', ')}. The list only gets shorter: fix each one instead.`);
     }
   } catch (error) {
     problems.push(`${BASELINE} could not be compared with ${base}: ${error.message}`);

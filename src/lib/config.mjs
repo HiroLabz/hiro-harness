@@ -44,8 +44,20 @@ export const DEFAULTS = {
   e2e: {
     requireScreenshots: false,
     specPattern: '(^|/)e2e/.*\\.(spec|test)\\.[cm]?[jt]sx?$|\\.e2e\\.[cm]?[jt]sx?$',
-    screenshotPattern: '\\.screenshot\\(|toHaveScreenshot\\(',
+    // checkPage( is the e2e-tests skill's fixture: a screenshot and an axe check in one call.
+    screenshotPattern: '\\.screenshot\\(|toHaveScreenshot\\(|checkPage\\(',
     screenshotDir: 'test-results/screenshots',
+    // Every spec that captures a screenshot also runs an axe accessibility check.
+    requireAxe: false,
+    axePattern: 'AxeBuilder|checkA11y|checkPage\\(|expectAccessible|toPassAxe',
+    // Every Next.js page route is visited by a spec.
+    pageRoutes: false,
+    // A command that prints the API's OpenAPI document; every path in it is visited by a spec.
+    apiRoutesCommand: null,
+    // A branch that changes these files changes an e2e spec too, unless a person waives it
+    // with an `E2E-Not-Needed: <reason>` commit trailer.
+    requireSpecUpdate: false,
+    appPaths: [],
   },
   // githooks: core.hooksPath is .githooks. integrate: husky/lefthook call the shims.
   // none: no git hooks (CI still holds the rules).

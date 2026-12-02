@@ -32,6 +32,7 @@ import { uncoveredChangedLines } from './lib/coverage.mjs';
 import { changedBetween, fingerprint, git, recordPass, repoRoot } from './lib/git.mjs';
 import { matchesAny } from './lib/glob.mjs';
 import { isTestFile, scanTests, scanTestsAt, unexplainedSkips } from './lib/tests-scan.mjs';
+import { appChangesWithoutSpec, E2E_WAIVER, routeCoverage } from './lib/e2e-coverage.mjs';
 
 const args = process.argv.slice(2);
 function option(name) {
@@ -173,6 +174,68 @@ if (config.e2e.requireScreenshots) {
   summary.push(`screenshots: PASSED (${scan.browserSpecs - exempt.length} of ${scan.browserSpecs} Playwright specs capture one${older})`);
 }
 
+// --- 2b. accessibility --------------------------------------------------------------------
+// A spec that captures a screenshot runs an axe check at the same moment. Specs from before
+// the rule are listed in the baseline, and the list only gets shorter.
+const axeBefore = baseline?.axeExempt ?? [];
+const axeExempt = axeBefore.filter((file) => scan.withoutAxe.includes(file));
+if (config.e2e.requireAxe) {
+  const missing = scan.withoutAxe.filter((file) => !axeExempt.includes(file));
+  if (missing.length > 0) {
+    fail(
+      'accessibility',
+      `${missing.map((file) => `  ${file}`).join('\n')}\n\n` +
+        'Each spec that captures a screenshot checks the same screen with axe (@axe-core/playwright):\n' +
+        "  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();\n" +
+        '  expect(results.violations).toEqual([]);\n' +
+        'The e2e-tests skill shows the fixture. A screen axe cannot judge records why: // harness-allow-no-axe: <reason>',
+    );
+  }
+  const older = axeExempt.length > 0 ? `; ${axeExempt.length} older specs are exempt in ${BASELINE}` : '';
+  summary.push(`accessibility: PASSED (every spec with a screenshot runs axe${older})`);
+}
+
+// --- 2c. every route has a spec -------------------------------------------------------------
+const routesBefore = baseline?.routesExempt ?? [];
+let routesExempt = routesBefore;
+if (config.e2e.pageRoutes || config.e2e.apiRoutesCommand) {
+  const coverage = routeCoverage(root, config);
+  if (coverage.error) {
+    fail('e2e routes', `${coverage.error}\n\nThe API's routes come from e2e.apiRoutesCommand in ${CONFIG_FILE}. Fix the app so it imports, or the command.`);
+  }
+  routesExempt = routesBefore.filter((route) => coverage.missing.includes(route));
+  const missing = coverage.missing.filter((route) => !routesExempt.includes(route));
+  if (missing.length > 0) {
+    fail(
+      'e2e routes',
+      `${missing.map((route) => `  ${route}`).join('\n')}\n\n` +
+        'No e2e spec visits these routes. Add or extend a spec under e2e/ that uses each one the way a user ' +
+        "or a client does: page.goto('/route') for a page, request.get(`${API_URL}/path`) for the API. " +
+        'A dynamic segment matches any value. The e2e-tests skill says how.',
+    );
+  }
+  const older = routesExempt.length > 0 ? `; ${routesExempt.length} older routes are exempt in ${BASELINE}` : '';
+  summary.push(`e2e routes: PASSED (${coverage.counted.page} pages, ${coverage.counted.api} API paths, each visited by a spec${older})`);
+}
+
+// --- 2d. app changes come with spec changes -------------------------------------------------
+if (config.e2e.requireSpecUpdate) {
+  if (!since) summary.push('e2e spec update: skipped (no base branch to compare with)');
+  else {
+    const { app, waived } = appChangesWithoutSpec(root, config, changedFiles(root, since), since);
+    if (app.length > 0) {
+      fail(
+        'e2e spec update',
+        `${app.slice(0, 15).map((file) => `  ${file}`).join('\n')}${app.length > 15 ? `\n  … and ${app.length - 15} more` : ''}\n\n` +
+          'This branch changes app code and no e2e spec. Add or update the spec that proves the change under e2e/: ' +
+          'a renamed label, a new field, a changed response all change what a spec must check. ' +
+          `If a person decides the change needs none (a refactor nobody can see), they add a commit with the trailer \`${E2E_WAIVER}: <reason>\`. That is a person's decision, never an agent's.`,
+      );
+    }
+    summary.push(`e2e spec update: PASSED (${waived ? `waived: ${waived}` : 'app changes come with spec changes'})`);
+  }
+}
+
 // --- 3. the test ratchet -------------------------------------------------------------------
 // The bar is the count where this branch left its base: a branch may add tests, never lose
 // them, unless a person recorded why on this branch (--allow-drop).
@@ -212,10 +275,18 @@ if (!bar) {
     summary.push(`ratchet: PASSED (${counts.testFiles} files, ${counts.testCases} cases${note})`);
   }
 }
-// A spec that now captures a screenshot leaves the exemptions for good.
-if (tightened && !check) {
-  writeBaseline({ ...baseline, ...exemptKey });
-  summary.push(`screenshots: ${exempt.length} specs still exempt; ${BASELINE} updated, commit it`);
+// A spec that now captures a screenshot or runs axe, and a route that now has a spec, leave
+// the exemptions for good.
+const axeTightened = axeExempt.length < axeBefore.length;
+const routesTightened = routesExempt.length < routesBefore.length;
+if ((tightened || axeTightened || routesTightened) && !check) {
+  writeBaseline({
+    ...baseline,
+    ...exemptKey,
+    ...(baseline?.axeExempt && { axeExempt }),
+    ...(baseline?.routesExempt && { routesExempt }),
+  });
+  summary.push(`exemptions: ${exempt.length + axeExempt.length + routesExempt.length} left; ${BASELINE} updated, commit it`);
 }
 
 // --- 4. the configured steps ---------------------------------------------------------------

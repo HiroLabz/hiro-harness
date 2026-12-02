@@ -62,6 +62,8 @@ export function project({ dependencies = { next: '16.0.0' }, before, initArgs = 
   writeFileSync(join(cwd, 'check.mjs'), "import { readFileSync } from 'node:fs';\nif (readFileSync('state', 'utf8').trim() === 'fail') { console.error('CHECK-FAILED-MARKER'); process.exit(1); }\n");
   const config = readJson(cwd, 'harness.config.json');
   config.verify.steps = [{ name: 'check', run: 'node check.mjs' }];
+  // The e2e rules that need app code and specs side by side are tested on their own.
+  config.e2e = { ...config.e2e, requireAxe: false, requireSpecUpdate: false, pageRoutes: false, apiRoutesCommand: null };
   writeJson(cwd, 'harness.config.json', config);
 
   const first = commitAll(cwd, 'chore: add the project and the harness');

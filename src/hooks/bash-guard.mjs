@@ -9,6 +9,7 @@
 //   - creating or renaming a branch to a name outside <type>/<ISSUE-ID>-<slug>
 //   - `gh pr create`: a PR is opened with the `pr` script, which checks it first
 //   - verify's `--allow-drop`: lowering the test baseline is a person's decision
+//   - a commit that carries the `E2E-Not-Needed:` trailer: waiving the e2e spec rule is too
 //
 // The command is read the way the shell runs it (lib/shell.mjs), so a quoted mention, a
 // commit message or a heredoc body that only names one of these goes through. The
@@ -20,10 +21,12 @@
 // By hand:
 //   echo '{"tool_input":{"command":"git commit --no-verify -m x"}}' \
 //     | pnpm exec hiro-harness hook bash-guard; echo "exit=$?"
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { hasHarness, loadConfig, script } from '../lib/config.mjs';
 import { logDecision } from '../lib/decisions.mjs';
 import { repoRoot } from '../lib/git.mjs';
+import { E2E_WAIVER } from '../lib/e2e-coverage.mjs';
 import { branchProblem, isProtected } from '../lib/rules.mjs';
 import { gitInvocation, parseCommands } from '../lib/shell.mjs';
 
@@ -118,11 +121,41 @@ function problemWith(words) {
     return `Do not commit with --no-verify. ${HOOKS_REASON}`;
   }
   if (sub === 'push' && args.includes('--no-verify')) return `Do not push with --no-verify. ${HOOKS_REASON}`;
+  if (sub === 'commit' && waivesE2e(args)) return WAIVER_REASON;
 
   const name = newBranchName(invocation);
   // A name the parser couldn't resolve is left for the pre-commit hook.
   if (name && !name.includes('$') && !isProtected(name, config)) return branchProblem(name, config);
   return null;
+}
+
+const WAIVER_REASON =
+  `A commit with the \`${E2E_WAIVER}:\` trailer waives the rule that app changes come with e2e spec changes. ` +
+  'That is a person\'s decision. Write or update the spec instead; if you believe none is needed, stop and say why.';
+const WAIVER = new RegExp(`${E2E_WAIVER}\\s*:`, 'i');
+
+// The message of a commit: -m and --trailer values, or the file -F reads.
+function waivesE2e(args) {
+  if (args.some((arg) => WAIVER.test(arg))) return true;
+  const file = args.find((_arg, index) => /^(-F|--file)$/.test(args[index - 1] ?? ''));
+  if (file && file !== '-') {
+    const path = isAbsolute(file) ? file : join(payload.cwd ?? process.cwd(), file);
+    try {
+      return existsSync(path) && WAIVER.test(readFileSync(path, 'utf8'));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// A heredoc body is not part of the parsed words, so a commit that reads its message from
+// one is judged on the raw text.
+const committing = parseCommands(command).some((words) => gitInvocation(words)?.sub === 'commit');
+if (committing && WAIVER.test(command)) {
+  logDecision(root, { source: 'bash-guard', decision: 'refused', reason: WAIVER_REASON });
+  console.error(`Refused: ${WAIVER_REASON}`);
+  process.exit(2);
 }
 
 for (const words of parseCommands(command)) {

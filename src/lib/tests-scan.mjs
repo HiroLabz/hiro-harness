@@ -22,6 +22,8 @@ const ALLOW = /harness-allow:\s*\S/;
 
 // `// harness-allow-no-screenshot: <reason>` anywhere in a spec records why it has none.
 const NO_SCREENSHOT = /harness-allow-no-screenshot:\s*\S/;
+// `// harness-allow-no-axe: <reason>` records why a spec that shows a screen runs no axe check.
+const NO_AXE = /harness-allow-no-axe:\s*\S/;
 
 export function isBrowserSpec(path, config) {
   return new RegExp(config.e2e.specPattern).test(path);
@@ -49,11 +51,13 @@ export function scanTests(root, config) {
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
   const files = listed.out.split('\0').filter((path) => path && (isTestFile(path, config) || isBrowserSpec(path, config)));
   const capture = new RegExp(config.e2e.screenshotPattern);
+  const axe = new RegExp(config.e2e.axePattern);
   let testCases = 0;
   let testFiles = 0;
   let browserSpecs = 0;
   const skips = [];
   const withoutScreenshot = [];
+  const withoutAxe = [];
   for (const file of files) {
     const absolute = join(root, file);
     if (!existsSync(absolute)) continue; // deleted, not yet staged
@@ -61,13 +65,15 @@ export function scanTests(root, config) {
     if (isBrowserSpec(file, config)) {
       browserSpecs++;
       if (!capture.test(source) && !NO_SCREENSHOT.test(source)) withoutScreenshot.push(file);
+      // A spec that shows a screen checks it for accessibility at the same moment.
+      if (capture.test(source) && !axe.test(source) && !NO_AXE.test(source)) withoutAxe.push(file);
     }
     if (!isTestFile(file, config)) continue;
     testFiles++;
     testCases += countCases(source, file);
     for (const skip of unexplainedSkips(source, file)) skips.push({ file, ...skip });
   }
-  return { testFiles, testCases, skips, browserSpecs, withoutScreenshot };
+  return { testFiles, testCases, skips, browserSpecs, withoutScreenshot, withoutAxe };
 }
 
 // The test counts in a commit, read from git's objects: one `ls-tree` and one batched

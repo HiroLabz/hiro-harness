@@ -43,6 +43,11 @@ export function workspaceGlobs(root) {
 
 // The package.json of every workspace package. Globs are `dir`, `dir/*` or `dir/**`.
 export function workspacePackages(root) {
+  return workspacePackageDirs(root).map(({ pkg }) => pkg);
+}
+
+// Each workspace package's folder and its package.json.
+export function workspacePackageDirs(root) {
   const dirs = new Set();
   for (const glob of workspaceGlobs(root)) {
     const clean = glob.replace(/\/+$/, '');
@@ -57,7 +62,7 @@ export function workspacePackages(root) {
     if (!existsSync(absolute) || !statSync(absolute).isDirectory()) continue;
     for (const name of readdirSync(absolute)) dirs.add(join(base, name));
   }
-  return [...dirs].map((dir) => readJson(join(root, dir, 'package.json'))).filter(Boolean);
+  return [...dirs].map((dir) => ({ dir, pkg: readJson(join(root, dir, 'package.json')) })).filter(({ pkg }) => pkg);
 }
 
 export function allDependencies(root) {
@@ -161,4 +166,35 @@ export function pythonSteps(project) {
   else if (project.mypy) steps.push({ name: `${label}:typecheck`, run: `${inside} mypy .`, paths: [`${at}**`] });
   if (project.pytest) steps.push({ name: `${label}:test`, run: `${inside} pytest`, paths: [`${at}**`] });
   return steps;
+}
+
+// The folders whose code a user sees: the root, or each workspace package that depends on a
+// web framework. Their source changes need an e2e spec change.
+export function webAppDirs(root) {
+  const isWeb = (pkg) => {
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    return Boolean(deps.next || deps.react || deps.vue || deps.svelte || deps['solid-js']);
+  };
+  const dirs = workspacePackageDirs(root).filter(({ pkg }) => isWeb(pkg)).map(({ dir }) => dir);
+  const rootPkg = readJson(join(root, 'package.json'));
+  if (dirs.length === 0 && rootPkg && isWeb(rootPkg)) return ['.'];
+  return dirs;
+}
+
+// For a uv project that runs FastAPI, the command that prints its OpenAPI document. The app
+// is found from `[tool.fastapi] entrypoint`, else app/main.py or main.py.
+export function openapiCommand(root, project) {
+  const base = join(root, project.dir);
+  const pyproject = readFileSync(join(base, 'pyproject.toml'), 'utf8');
+  if (!/fastapi/i.test(pyproject)) return null;
+  let entry = /^\s*entrypoint\s*=\s*["']([\w.]+):(\w+)["']/m.exec(pyproject);
+  let module = entry?.[1];
+  let name = entry?.[2] ?? 'app';
+  if (!module) {
+    if (existsSync(join(base, 'app/main.py'))) module = 'app.main';
+    else if (existsSync(join(base, 'main.py'))) module = 'main';
+    else return null;
+  }
+  const inside = project.dir === '.' ? 'uv run' : `uv run --directory ${project.dir}`;
+  return `${inside} python -c "import json; from ${module} import ${name === 'app' ? 'app' : `${name} as app`}; print(json.dumps(app.openapi()))"`;
 }

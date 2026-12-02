@@ -24,7 +24,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BASELINE_FILE, CONFIG_FILE, DEFAULTS, HOOKS_PATH, LEGACY_HOOKS_PATH, loadConfig, script } from './lib/config.mjs';
-import { allDependencies, detectBase, detectStack, pythonProjects, pythonSteps } from './lib/detect.mjs';
+import { routeCoverage } from './lib/e2e-coverage.mjs';
+import { allDependencies, detectBase, detectStack, openapiCommand, pythonProjects, pythonSteps, webAppDirs } from './lib/detect.mjs';
 import { GIT_HOOKS, PACKAGE_MANAGERS, detectPackageManager } from './lib/preflight.mjs';
 import { scanTests } from './lib/tests-scan.mjs';
 
@@ -180,6 +181,32 @@ for (const project of python) {
   else if (pythonSteps(project).length === 0) notes.push(`${where} is a uv project that lists none of pytest, ruff, ty or mypy, so verify has no steps for it. Add them (\`uv add --dev pytest ruff ty\`) and run init again.`);
 }
 const base = option('--base') ?? detectBase(target);
+
+// For a web app the e2e suite is held to the app: screenshots and axe in every spec, every
+// page route and API path visited, and app changes that come with spec changes. The app
+// paths are the web packages' source and the Python services' code.
+function e2eConfig() {
+  const web = BROWSER_PRESETS.includes(preset);
+  if (!web) return { ...DEFAULTS.e2e };
+  const at = (dir) => (dir === '.' ? '' : `${dir}/`);
+  const webDirs = webAppDirs(target);
+  const services = python.filter((project) => project.uv);
+  const appPaths = [
+    ...(webDirs.length > 0 ? webDirs : ['.']).flatMap((dir) => [`${at(dir)}src/**`, `${at(dir)}app/**`, `${at(dir)}components/**`]),
+    ...services.map((project) => `${at(project.dir)}**/*.py`),
+  ];
+  const apiCommand = services.map((project) => openapiCommand(target, project)).find(Boolean) ?? null;
+  return {
+    ...DEFAULTS.e2e,
+    requireScreenshots: true,
+    requireAxe: true,
+    pageRoutes: preset === 'nextjs',
+    apiRoutesCommand: apiCommand,
+    requireSpecUpdate: true,
+    appPaths: [...new Set(appPaths)],
+  };
+}
+
 const freshConfig = {
   preset,
   packageManager: pm,
@@ -191,7 +218,7 @@ const freshConfig = {
   },
   commit: DEFAULTS.commit,
   hooks: hooksOption && hooksOption !== 'auto' ? hooksOption : detectedHooks,
-  e2e: { ...DEFAULTS.e2e, requireScreenshots: BROWSER_PRESETS.includes(preset) },
+  e2e: e2eConfig(),
   verify: {
     steps: [
       ...PRESETS[preset].map(({ name, fast }) => ({
@@ -243,9 +270,25 @@ const values = {
 };
 const browser = config.e2e.requireScreenshots;
 // The sections that only apply where the product is seen in a browser.
+values.ROUTES_RULE = [
+  config.e2e.pageRoutes && " Each page route is opened by a spec (`page.goto('/route')`).",
+  config.e2e.apiRoutesCommand && ' Each API path in the OpenAPI schema is called by a spec (`request.get(`${API_URL}/path`)`).',
+].filter(Boolean).join('');
+values.SPEC_UPDATE_RULE = config.e2e.requireSpecUpdate
+  ? ' Verify fails a branch that changes app code and no spec under `e2e/`. Only a person waives it, with an `E2E-Not-Needed: <reason>` commit trailer.'
+  : '';
+values.E2E_SKILL_ROW = browser
+  ? '| `e2e-tests` | Whenever a change touches what a user sees or what the API returns, and whenever verify reports an e2e problem. It keeps the Playwright suite complete: every route covered, specs updated with the code, axe and screenshots, no flaky tests. Project notes are in `.claude/skills/e2e-tests/e2e.md`. |\n'
+  : '';
 values.BROWSER_RULE = browser ? fill(template('AGENTS.browser.md'), values) : '';
 values.BROWSER_STEP = browser ? ' Everything a user can see has a Playwright test and a screenshot.' : '';
 values.SCREENSHOTS_SECTION = browser ? template('pull_request_screenshots.md') : '';
+// The coding standards: written once, then the project's to edit.
+const STANDARD_DOCS = [
+  ['typescript', true],
+  ['python', python.length > 0],
+].filter(([, wanted]) => wanted).map(([name]) => `docs/agents/standards/${name}.md`);
+values.STANDARDS = `\nCode follows the project's standards: ${STANDARD_DOCS.map((path) => `\`${path}\``).join(' and ')}. Read the one for the language you change before you write code, and hold new code to it.\n`;
 
 // Replaces the managed block, or adds it to a file that has none. `fresh` is the whole
 // file for a project that doesn't have one yet.
@@ -279,7 +322,7 @@ upsertBlock('CLAUDE.md', claudeBlock, `# Claude Code notes\n\n${claudeBlock}`);
 // A skill's SKILL.md is the harness's: it carries a marker and is replaced on every run. A
 // skill of the same name that the project wrote itself has no marker, and is kept.
 const MANAGED_SKILL = '<!-- hiro-harness:managed';
-for (const skill of ['verify-app', 'maintain-docs', 'harness-setup']) {
+for (const skill of ['verify-app', 'maintain-docs', 'harness-setup', ...(browser ? ['e2e-tests'] : [])]) {
   const path = `.claude/skills/${skill}/SKILL.md`;
   const existed = has(path);
   if (existed && !read(path).includes(MANAGED_SKILL)) {
@@ -290,6 +333,8 @@ for (const skill of ['verify-app', 'maintain-docs', 'harness-setup']) {
   write(path, fill(template(`skills/${skill}/SKILL.md`), values));
   log(existed ? 'update' : 'create', path);
 }
+for (const path of STANDARD_DOCS) createOnce(path, template(`standards/${path.split('/').pop()}`));
+if (browser) createOnce('.claude/skills/e2e-tests/e2e.md', template('skills/e2e-tests/e2e.md'));
 // The project's half of verify-app: how this app is started, signed in to and inspected.
 const APP_NOTES = '.claude/skills/verify-app/app.md';
 if (!has(APP_NOTES)) {
@@ -447,6 +492,18 @@ if (!has(BASELINE_FILE)) {
   // Specs written before the harness arrived are recorded, not failed: the screenshot rule
   // holds every new spec, and this list only gets shorter.
   const exempt = browser ? { screenshotExempt: scan.withoutScreenshot } : {};
+  if (config.e2e.requireAxe) exempt.axeExempt = scan.withoutAxe;
+  // Routes no spec visits yet are recorded the same way. The API's need its app to import;
+  // when it doesn't yet, verify reports that instead.
+  if (config.e2e.pageRoutes || config.e2e.apiRoutesCommand) {
+    const coverage = isRepo || !dryRun ? routeCoverage(target, config) : { missing: [], error: null };
+    exempt.routesExempt = coverage.missing;
+    if (coverage.error) notes.push(`The API's routes could not be read: ${coverage.error}. Verify reads them through e2e.apiRoutesCommand in ${CONFIG_FILE}.`);
+    if (coverage.missing.length > 0) notes.push(`${coverage.missing.length} routes have no e2e spec yet. They are listed as exempt in ${BASELINE_FILE}; every new route needs one, and a route leaves the list when a spec visits it.`);
+  }
+  if (scan.withoutAxe.length > 0 && config.e2e.requireAxe) {
+    notes.push(`${scan.withoutAxe.length} existing Playwright specs capture a screenshot and run no axe check. They are listed as exempt in ${BASELINE_FILE}; every new spec must run one.`);
+  }
   // Only what a person decides lives here; the test counts are measured at the base branch.
   write(BASELINE_FILE, `${JSON.stringify({ ...exempt, drops: [] }, null, 2)}\n`);
   if (browser && scan.withoutScreenshot.length > 0) {

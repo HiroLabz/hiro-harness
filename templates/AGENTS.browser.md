@@ -23,6 +23,13 @@ test alone never proves it, and neither does reading the code.
 - No fixed waits (`waitForTimeout`). Wait for what the user waits for: text, a URL, a response.
 - When the issue touches layout, run it at a laptop size and a phone size, with a
   screenshot of each.
+- **Check the screen with axe at the moment of the screenshot.** Verify fails a spec that
+  captures a screenshot and runs no axe check: `// harness-allow-no-axe: <reason>` records a
+  person's exception.
+- **Every route has a spec.**{{ROUTES_RULE}} Verify lists any route no spec visits.
+- **A change to the app changes a spec in the same branch.**{{SPEC_UPDATE_RULE}}
+- The `e2e-tests` skill is how: layout, fixtures, data, auth, axe and flaky tests. What is
+  specific to this project is in `.claude/skills/e2e-tests/e2e.md`.
 
 `{{E2E}}` runs the Playwright tests. It is a step of `{{VERIFY}}`, so it also runs when you
 try to finish and in CI, where the screenshots are kept as the `playwright` artifact.
