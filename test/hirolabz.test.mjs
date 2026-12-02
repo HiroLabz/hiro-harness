@@ -60,7 +60,7 @@ test('the comments rule reads Python comments and its check-off markers', () => 
 test('init adds uv steps for a Python project beside the web app', () => {
   const cwd = scratch();
   git(cwd, 'init', '-q', '-b', 'main');
-  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies: { next: '16.0.0' }, devDependencies: { 'hiro-harness': '0.1.0' } });
+  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies: { next: '16.0.0' }, devDependencies: { 'hiro-harness': '0.1.1' } });
   mkdirSync(join(cwd, 'api/tests'), { recursive: true });
   writeFileSync(join(cwd, 'api/pyproject.toml'), '[project]\nname = "api"\ndependencies = ["fastapi[standard]>=0.1"]\n\n[dependency-groups]\ndev = [\n    "pytest>=9",\n    "ruff>=0.17",\n    "ty>=0.0.1",\n]\n');
   writeFileSync(join(cwd, 'api/uv.lock'), '');
@@ -101,7 +101,7 @@ test('init adds uv steps for a Python project beside the web app', () => {
 test('a FastAPI entrypoint gives verify the command that reads the API routes', () => {
   const cwd = scratch();
   git(cwd, 'init', '-q', '-b', 'main');
-  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies: { next: '16.0.0' }, devDependencies: { 'hiro-harness': '0.1.0' } });
+  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies: { next: '16.0.0' }, devDependencies: { 'hiro-harness': '0.1.1' } });
   mkdirSync(join(cwd, 'api/app'), { recursive: true });
   writeFileSync(join(cwd, 'api/pyproject.toml'), '[project]\nname = "api"\ndependencies = ["fastapi[standard]"]\n\n[tool.fastapi]\nentrypoint = "app.main:app"\n');
   writeFileSync(join(cwd, 'api/uv.lock'), '');

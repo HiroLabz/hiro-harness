@@ -76,7 +76,7 @@ test('the CI workflow is read-only, cancels only PR runs, and has one gate to re
 test('init says what CI needs when the harness comes from GitHub', () => {
   const cwd = project();
   const pkg = readJson(cwd, 'package.json');
-  pkg.devDependencies['hiro-harness'] = 'github:HiroLabz/hiro-harness#v0.1.0';
+  pkg.devDependencies['hiro-harness'] = 'github:HiroLabz/hiro-harness#v0.1.1';
   writeFileSync(join(cwd, 'package.json'), JSON.stringify(pkg));
   assert.match(harness(cwd, 'init').stdout, /HARNESS_TOKEN/);
 });

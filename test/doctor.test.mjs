@@ -37,7 +37,7 @@ test('--help and --version', () => {
   const cwd = scratch();
   const version = local(cwd, '--version');
   assert.equal(version.status, 0);
-  assert.equal(version.stdout.trim(), '0.1.0');
+  assert.equal(version.stdout.trim(), '0.1.1');
   const help = local(cwd, '--help');
   assert.equal(help.status, 0);
   assert.match(help.stdout, /install/);

@@ -25,7 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BASELINE_FILE, CONFIG_FILE, DEFAULTS, HOOKS_PATH, LEGACY_HOOKS_PATH, loadConfig, script } from './lib/config.mjs';
 import { routeCoverage } from './lib/e2e-coverage.mjs';
-import { allDependencies, detectBase, detectStack, openapiCommand, pythonProjects, pythonSteps, webAppDirs } from './lib/detect.mjs';
+import { allDependencies, detectBase, detectStack, openapiCommand, pythonProjects, pythonSteps, webAppDirs, workspacePackageDirs } from './lib/detect.mjs';
 import { GIT_HOOKS, PACKAGE_MANAGERS, detectPackageManager } from './lib/preflight.mjs';
 import { scanTests } from './lib/tests-scan.mjs';
 
@@ -394,11 +394,18 @@ const setup = {
   yarn: setupNode('yarn'),
   bun: `      - uses: oven-sh/setup-bun@v2\n${setupNode()}`,
 }[pm];
-const browsers = browser ? `\n      - name: Playwright browsers\n        run: ${PACKAGE_MANAGERS[pm].exec} playwright install --with-deps chromium` : '';
+// Playwright is often a dependency of its own workspace package (e2e/): install the browser
+// and collect the results there.
+const e2eDir = workspacePackageDirs(target).find(({ pkg }) => ({ ...pkg.dependencies, ...pkg.devDependencies })['@playwright/test'])?.dir;
+const inE2e = e2eDir ? `\n        working-directory: ${e2eDir}` : '';
+const browsers = browser ? `\n      - name: Playwright browsers${inE2e}\n        run: ${PACKAGE_MANAGERS[pm].exec} playwright install --with-deps chromium` : '';
+const resultDirs = [...(e2eDir ? [`${e2eDir}/`] : []), ''].flatMap((dir) => [`${dir}test-results/`, `${dir}playwright-report/`]);
 const artifacts = browser
-  ? `\n      - name: Screenshots and traces\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          name: playwright\n          path: |\n            test-results/\n            playwright-report/\n          if-no-files-found: ignore`
+  ? `\n      - name: Screenshots and traces\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          name: playwright\n          path: |\n${resultDirs.map((dir) => `            ${dir}`).join('\n')}\n          if-no-files-found: ignore`
   : '';
-createOnce('.github/workflows/verify.yml', fill(template('verify.workflow.yml'), { ...values, SETUP: `${setup}\n      - run: ${PACKAGE_MANAGERS[pm].ci}${browsers}`, ARTIFACTS: artifacts }));
+// Python services run their steps through uv.
+const uv = python.some((project) => project.uv) ? '\n      - uses: astral-sh/setup-uv@v6' : '';
+createOnce('.github/workflows/verify.yml', fill(template('verify.workflow.yml'), { ...values, SETUP: `${setup}${uv}\n      - run: ${PACKAGE_MANAGERS[pm].ci}${browsers}`, ARTIFACTS: artifacts }));
 createOnce('docs/agents/README.md', template('agents-README.md'));
 
 // --- package.json ----------------------------------------------------------------------------
@@ -443,7 +450,7 @@ if (browser) {
 }
 const harnessSpec = String({ ...pkg.dependencies, ...pkg.devDependencies }[PACKAGE] ?? '');
 if (/^(github:|git\+|git@|https:\/\/github\.com)/.test(harnessSpec)) {
-  notes.push(`${PACKAGE} is installed from git (${harnessSpec}). If that repository is private, CI can't install it until it has a token: add a HARNESS_TOKEN secret and uncomment the step in .github/workflows/verify.yml that uses it.`);
+  notes.push(`${PACKAGE} is installed from git (${harnessSpec}). The repository is private, so CI can't install it until the project has a HARNESS_TOKEN secret: a fine-grained token with read access to its contents. .github/workflows/verify.yml uses it.`);
 }
 if (pm === 'pnpm' && !pkg.packageManager) {
   notes.push('CI installs pnpm from package.json\'s "packageManager" field, which is missing. Add it, for example "packageManager": "pnpm@<version>".');

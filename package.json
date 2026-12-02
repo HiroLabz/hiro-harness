@@ -1,6 +1,6 @@
 {
   "name": "hiro-harness",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "HiroLabz agent harness: one verify command, hooks the agent cannot skip, ClickUp task, branch and commit rules, for JavaScript and Python (uv) projects.",

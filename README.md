@@ -110,7 +110,7 @@ replaced. New rules judge only the lines a branch adds, so old code doesn't fail
 expect the first full `verify` to report what the project doesn't yet prove (missing
 scripts, Playwright).
 
-Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.1.0`, then
+Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.1.1`, then
 `pnpm exec hiro-harness init` (`-w` on the add in a pnpm workspace).
 
 ## The installer
@@ -637,8 +637,10 @@ nobody can skip.
 - **Protect the branches in GitHub** and require the `gate` check. Without that, CI
   reports a red run but can't stop the merge. `gate` fails when verify fails, is skipped or
   is cancelled.
-- **A private harness repository:** add a `HARNESS_TOKEN` secret and uncomment the step
-  in `.github/workflows/verify.yml` that uses it, or CI can't install the dependency.
+- **Give CI access to hiro-harness:** the repository is private, so add a `HARNESS_TOKEN`
+  secret, a fine-grained token with read access to `HiroLabz/hiro-harness` contents. The
+  first step in `.github/workflows/verify.yml` uses it; without it CI can't install the
+  dependency.
 - **Give CI what the tests need:** a database, environment variables. The workflow is a
   starting point.
 - **Add checks when a mistake repeats.** In this order: a type, a lint or boundary rule, a
