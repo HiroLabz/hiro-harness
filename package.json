@@ -1,9 +1,9 @@
 {
   "name": "hiro-harness",
-  "version": "0.1.1",
-  "private": true,
+  "version": "0.2.0",
+  "license": "MIT",
   "type": "module",
-  "description": "HiroLabz agent harness: one verify command, hooks the agent cannot skip, ClickUp task, branch and commit rules, for JavaScript and Python (uv) projects.",
+  "description": "HiroLabz agent harness: one verify command, hooks the agent cannot skip, ClickUp task, branch and commit rules, for TypeScript, React Native, Dart and Flutter, PHP and Python projects.",
   "repository": "github:HiroLabz/hiro-harness",
   "bin": {
     "hiro-harness": "bin/hiro-harness.mjs"
@@ -11,7 +11,8 @@
   "files": [
     "bin",
     "src",
-    "templates"
+    "templates",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"

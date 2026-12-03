@@ -17,11 +17,11 @@
 //   --setup auto|claude   finish by hand (doctor's list), or with Claude Code
 //   --no-install          the package is already in node_modules
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULTS } from './lib/config.mjs';
-import { detect } from './lib/detect.mjs';
+import { detect, hasOtherLanguage, notAProject } from './lib/detect.mjs';
 import { PACKAGE_MANAGERS } from './lib/preflight.mjs';
 import { ask, choose, closePrompts } from './lib/prompt.mjs';
 
@@ -32,6 +32,10 @@ const PRESETS = {
   'react-vite': 'Vite web app: React, Vue, Svelte (same, with vite build)',
   node: 'Node server or tool (types, lint, tests, build)',
   'react-native': 'React Native / Expo app (types, lint, tests)',
+  flutter: 'Flutter app (format, analyze, tests)',
+  dart: 'Dart package or server (format, analyze, tests)',
+  php: 'PHP app, Laravel included (Pint or PHP-CS-Fixer, PHPStan or Psalm, Pest or PHPUnit)',
+  python: 'Python project: uv, Poetry or pip (Ruff, ty or mypy, pytest)',
   library: 'A package other code depends on (types, lint, tests, build)',
 };
 const HOOK_MODES = {
@@ -62,8 +66,11 @@ const dryRun = args.includes('--dry-run');
 const interactive = Boolean(process.stdin.isTTY) && !yes;
 
 // --- before any question: what would make the install fail ----------------------------------
-if (!existsSync(join(target, 'package.json'))) {
-  die(`${target} has no package.json. Scaffold the app first (create-next-app, npm create vite, create-expo-app, your server starter), then run install there.`);
+const wrongPlace = notAProject(target);
+if (wrongPlace) die(wrongPlace);
+const noPackage = !existsSync(join(target, 'package.json'));
+if (noPackage && !hasOtherLanguage(target)) {
+  die(`${target} has no package.json, pubspec.yaml, composer.json, pyproject.toml or requirements.txt. Scaffold the app first (create-next-app, npm create vite, create-expo-app, your server starter), then run install there.`);
 }
 const found = detect(target);
 if (found.yarnPnp) {
@@ -153,6 +160,8 @@ if (onProtected && adoptBranch) {
 
 // --- 2. the dependency ---------------------------------------------------------------------
 if (!args.includes('--no-install')) {
+  // The package managers look upwards for a package.json, so the app gets its own first.
+  if (noPackage) writeFileSync(join(target, 'package.json'), '{\n  "private": true\n}\n');
   console.log(`\n$ ${addCommand}`);
   const added = spawnSync(addCommand, { cwd: target, stdio: 'inherit', shell: true });
   if (added.status !== 0) {

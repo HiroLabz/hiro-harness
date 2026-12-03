@@ -52,7 +52,7 @@ export function project({ dependencies = { next: '16.0.0' }, before, initArgs = 
   git(cwd, 'init', '-q', '-b', 'main');
   git(cwd, 'config', 'user.name', 'Test');
   git(cwd, 'config', 'user.email', 'test@example.com');
-  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies, devDependencies: { 'hiro-harness': '0.1.1' } });
+  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies, devDependencies: { 'hiro-harness': '0.2.0' } });
   before?.(cwd);
   addPackage(cwd);
   const installed = harness(cwd, 'init', initArgs);
@@ -64,6 +64,8 @@ export function project({ dependencies = { next: '16.0.0' }, before, initArgs = 
   config.verify.steps = [{ name: 'check', run: 'node check.mjs' }];
   // The e2e rules that need app code and specs side by side are tested on their own.
   config.e2e = { ...config.e2e, requireAxe: false, requireSpecUpdate: false, pageRoutes: false, apiRoutesCommand: null };
+  // The independent verdict has its own tests.
+  config.review = { independentVerdict: false };
   writeJson(cwd, 'harness.config.json', config);
 
   const first = commitAll(cwd, 'chore: add the project and the harness');

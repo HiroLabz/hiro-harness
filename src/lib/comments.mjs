@@ -1,25 +1,17 @@
+import { languageOf } from './languages.mjs';
+
 // The comments rule, on added lines only so adopting it never fails on old code: no TODO,
 // FIXME, XXX or HACK left in a comment, and no comment that switches a check off for the
 // next line (coverage ignores, @ts-ignore, eslint-disable, and in Python `# noqa`, `# type: ignore`,
 // `# pragma: no cover`). Work that isn't done is an issue, not a comment; a line a check
 // can't judge is a test or a type to fix. `// harness-allow: <reason>` (`#` in Python) on
 // the line or the line above records a person's exception.
-const JS = /\.(?:[cm]?[jt]sx?)$/;
-const PY = /\.pyi?$/;
-const JS_MARKER = /(?:\/\/|\/\*|^\s*\*).*?\b(TODO|FIXME|XXX|HACK)\b|(istanbul ignore|c8 ignore|v8 ignore|@ts-ignore|eslint-disable|biome-ignore)/;
-const PY_MARKER = /#.*?\b(TODO|FIXME|XXX|HACK)\b|#\s*(noqa\b|type:\s*ignore|pragma:\s*no\s*cover|pyright:\s*ignore|ty:\s*ignore|mypy:\s*ignore)/;
 const ALLOW = /harness-allow:\s*\S/;
-
-function markerFor(file) {
-  if (JS.test(file)) return JS_MARKER;
-  if (PY.test(file)) return PY_MARKER;
-  return null;
-}
 
 export function commentProblems(added, readFile) {
   const problems = [];
   for (const [file, lines] of added) {
-    const marker = markerFor(file);
+    const marker = languageOf(file)?.marker;
     if (!marker) continue;
     let source;
     try {

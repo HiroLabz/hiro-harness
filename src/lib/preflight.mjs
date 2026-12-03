@@ -3,6 +3,7 @@
 // them as JSON. Each check says what is wrong and the command or edit that fixes it, and
 // all of them run: a person sees every problem at once, not one per attempt.
 import { allDependencies, pythonProjects, workspacePackageDirs } from './detect.mjs';
+import { dartProjects, phpProjects } from './projects.mjs';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -33,7 +34,9 @@ export function detectPackageManager(root) {
   if (PACKAGE_MANAGERS[named]) return named;
   const byLockfile = Object.keys(PACKAGE_MANAGERS).find((name) => existsSync(join(root, PACKAGE_MANAGERS[name].lockfile)));
   if (byLockfile) return byLockfile;
-  return existsSync(join(root, 'bun.lockb')) ? 'bun' : 'pnpm';
+  if (existsSync(join(root, 'bun.lockb'))) return 'bun';
+  // No JavaScript here yet: npm comes with Node, so there is nothing more to install.
+  return existsSync(join(root, 'package.json')) ? 'pnpm' : 'npm';
 }
 
 export const isYarnPnp = (root) => existsSync(join(root, '.pnp.cjs')) || existsSync(join(root, '.pnp.js'));
@@ -131,6 +134,17 @@ export function checks(root) {
     add('uv', 'error', uv, uv ? 'uv is installed, for the Python steps' : 'verify has Python steps that run uv, and uv is not on the PATH', 'install uv: https://docs.astral.sh/uv/getting-started/installation/');
   }
 
+  for (const [tool, pattern, fix] of [
+    ['poetry', /\bpoetry run\b/, 'install Poetry: https://python-poetry.org/docs/#installation'],
+    ['flutter', /\bflutter (?:analyze|test)\b/, 'install Flutter: https://docs.flutter.dev/get-started/install'],
+    ['dart', /\bdart (?:format|analyze|test)\b/, 'install Dart: https://dart.dev/get-dart'],
+    ['php', /\bphp vendor\/bin\//, 'install PHP and Composer, then composer install'],
+  ]) {
+    if (!(config.verify.steps ?? []).some((step) => pattern.test(step.run ?? ''))) continue;
+    const found = run(root, tool, ['--version']).ok;
+    add(tool, 'error', found, found ? `${tool} is installed, for its steps` : `verify has steps that run ${tool}, and it is not on the PATH`, fix);
+  }
+
   const base = config.branches.base;
   const hasBase = run(root, 'git', ['rev-parse', '--verify', '-q', `refs/heads/${base}`]).ok || run(root, 'git', ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}`]).ok;
   add('base-branch', 'error', hasBase, hasBase ? `base branch "${base}" exists` : `base branch "${base}" does not exist yet`, `git branch ${base} && git push -u origin ${base}, or set branches.base in ${CONFIG_FILE}`);
@@ -162,6 +176,7 @@ export function checks(root) {
     }
   }
   for (const project of pythonProjects(root)) {
+    if (!existsSync(join(root, project.dir, 'pyproject.toml'))) continue;
     const text = readFileSync(join(root, project.dir, 'pyproject.toml'), 'utf8');
     const where = project.dir === '.' ? 'pyproject.toml' : `${project.dir}/pyproject.toml`;
     if (project.ruff) {
@@ -172,6 +187,16 @@ export function checks(root) {
       const floor = /--cov-fail-under|fail_under\s*=/.test(text);
       add(`coverage:${project.dir}`, 'warn', floor, floor ? `${where} sets a coverage floor` : `${where} has no coverage floor`, 'add pytest-cov and --cov-fail-under to [tool.pytest.ini_options] addopts (docs/agents/standards/python.md)');
     }
+  }
+
+  for (const project of dartProjects(root)) {
+    const where = project.dir === '.' ? 'analysis_options.yaml' : `${project.dir}/analysis_options.yaml`;
+    add(`analysis:${project.dir}`, 'warn', project.strict, project.strict ? `${where} is strict` : `${where} does not set strict-casts`, 'set the strict modes from docs/agents/standards/dart.md');
+  }
+  for (const project of phpProjects(root)) {
+    const where = project.dir === '.' ? 'composer.json' : `${project.dir}/composer.json`;
+    const analysed = project.phpstan || project.psalm;
+    add(`php-analysis:${project.dir}`, 'warn', analysed, analysed ? `${where} has static analysis` : `${where} has no static analysis`, 'composer require --dev phpstan/phpstan (larastan/larastan for Laravel), see docs/agents/standards/php.md');
   }
 
   const gh = run(root, 'gh', ['auth', 'status']);

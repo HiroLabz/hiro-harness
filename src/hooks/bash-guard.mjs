@@ -9,6 +9,7 @@
 //   - creating or renaming a branch to a name outside <type>/<ISSUE-ID>-<slug>
 //   - `gh pr create`: a PR is opened with the `pr` script, which checks it first
 //   - verify's `--allow-drop`: lowering the test baseline is a person's decision
+//   - `verdict record` from any agent but independent-verifier, and a commit or push by it
 //   - a commit that carries the `E2E-Not-Needed:` trailer: waiving the e2e spec rule is too
 //
 // The command is read the way the shell runs it (lib/shell.mjs), so a quoted mention, a
@@ -27,6 +28,7 @@ import { hasHarness, loadConfig, script } from '../lib/config.mjs';
 import { logDecision } from '../lib/decisions.mjs';
 import { repoRoot } from '../lib/git.mjs';
 import { E2E_WAIVER } from '../lib/e2e-coverage.mjs';
+import { VERIFIER } from '../lib/verdict.mjs';
 import { branchProblem, isProtected } from '../lib/rules.mjs';
 import { gitInvocation, parseCommands } from '../lib/shell.mjs';
 
@@ -97,6 +99,12 @@ function problemWith(words) {
     return `Lowering the test baseline is a person's decision. Stop, and report the test counts and the reason; a person runs \`${script(config, 'verify', '--allow-drop "<reason>"')}\` if they agree.`;
   }
 
+  const recording = words.some((word, index) => word === 'verdict' && words[index + 1] === 'record') && words.some((word) => /hiro-harness/.test(word));
+  // agent_id is only present inside a subagent, so a session started as that agent is refused too.
+  if (recording && !(payload.agent_id && payload.agent_type === VERIFIER)) {
+    return `Only a fresh \`${VERIFIER}\` subagent records a verdict: an author's own does not count. Spawn it with the acceptance criteria, the base branch and the head SHA.`;
+  }
+
   if (/(^|\/)gh$/.test(words[0])) {
     const rest = words.slice(1).filter((word, index, all) => !word.startsWith('-') && !/^(-R|--repo)$/.test(all[index - 1] ?? ''));
     if (rest[0] === 'pr' && rest[1] === 'create') {
@@ -108,6 +116,9 @@ function problemWith(words) {
   const invocation = gitInvocation(words);
   if (!invocation) return null;
   const { sub, args, configs } = invocation;
+  if (payload.agent_type === VERIFIER && ['commit', 'push', 'merge', 'rebase', 'cherry-pick', 'am', 'reset'].includes(sub)) {
+    return 'The independent verifier never changes the code it judges. Report the problem as a finding.';
+  }
 
   if (configs.some((entry) => /^core\.hookspath=/i.test(entry))) return `Do not override core.hooksPath. ${HOOKS_REASON}`;
   if (sub === 'config') {

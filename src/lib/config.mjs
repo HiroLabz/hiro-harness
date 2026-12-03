@@ -36,8 +36,8 @@ export const DEFAULTS = {
     maxHeaderLength: 72,
   },
   tests: {
-    // JavaScript (__tests__/, *.test.*, *.spec.*) and pytest (test_*.py, *_test.py).
-    filePattern: '(^|/)__tests__/.*\\.[cm]?[jt]sx?$|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)test_[^/]*\\.py$|(^|/)[^/]*_test\\.py$',
+    // JavaScript (__tests__/, *.test.*, *.spec.*) pytest (test_*.py, *_test.py), Dart (*_test.dart), PHP (*Test.php).
+    filePattern: '(^|/)__tests__/.*\\.[cm]?[jt]sx?$|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)test_[^/]*\\.py$|(^|/)[^/]*_test\\.py$|_test\\.dart$|Test\\.php$',
   },
   // Browser proof. With requireScreenshots on, every Playwright spec must capture a
   // screenshot and a pull request must list at least one. `init` turns it on for web apps.
@@ -59,6 +59,9 @@ export const DEFAULTS = {
     requireSpecUpdate: false,
     appPaths: [],
   },
+  // A pull request needs a verdict from an agent that did not write the change. `init`
+  // turns it on for new projects.
+  review: { independentVerdict: false },
   // githooks: core.hooksPath is .githooks. integrate: husky/lefthook call the shims.
   // none: no git hooks (CI still holds the rules).
   hooks: 'githooks',
@@ -71,7 +74,7 @@ export const DEFAULTS = {
     steps: [],
     // A change to one of these makes `verify --changed` a full run: the import graph can't
     // see what they affect.
-    fullRunTriggers: ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb', 'tsconfig*.json', '*.config.{js,mjs,cjs,ts,mts,cts}', '.env*', 'harness.config.json', '.nvmrc', '.node-version', 'pyproject.toml', 'uv.lock', '.python-version', 'conftest.py'],
+    fullRunTriggers: ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb', 'tsconfig*.json', '*.config.{js,mjs,cjs,ts,mts,cts}', '.env*', 'harness.config.json', '.nvmrc', '.node-version', 'pyproject.toml', 'uv.lock', '.python-version', 'conftest.py', 'poetry.lock', 'requirements*.txt', 'pubspec.yaml', 'pubspec.lock', 'analysis_options.yaml', 'composer.json', 'composer.lock', 'phpunit.xml', 'phpunit.xml.dist', 'phpstan.neon', 'phpstan.neon.dist', 'pint.json'],
     // A change only to these runs no step, and keeps an earlier pass.
     docsOnly: ['*.md', '*.mdx', 'docs/**'],
     // The git pre-commit hook runs `verify --staged`.

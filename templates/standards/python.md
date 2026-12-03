@@ -83,12 +83,18 @@ addopts = "-ra --strict-markers --strict-config --cov=app --cov-report=term-miss
 
 ```python
 # Bad
-def list_items(session: Session = Depends(get_session), limit: int = Query(20, le=100)): ...
+def list_items(
+    session: Session = Depends(get_session), limit: int = Query(20, le=100)
+): ...
+
 
 # Good
 SessionDep = Annotated[Session, Depends(get_session)]
 
-def list_items(session: SessionDep, limit: Annotated[int, Query(le=100)] = 20) -> list[ItemPublic]: ...
+
+def list_items(
+    session: SessionDep, limit: Annotated[int, Query(le=100)] = 20
+) -> list[ItemPublic]: ...
 ```
 
 ## FastAPI
@@ -108,6 +114,7 @@ def list_items(session: SessionDep, limit: Annotated[int, Query(le=100)] = 20) -
 ```python
 router = APIRouter(prefix="/items", tags=["items"])
 
+
 @router.post("/", status_code=201)
 def create_item(item: ItemCreate, session: SessionDep, user: CurrentUser) -> ItemPublic:
     return items_db.create(session, item, owner_id=user.id)
@@ -121,14 +128,18 @@ def create_item(item: ItemCreate, session: SessionDep, user: CurrentUser) -> Ite
 class ItemBase(SQLModel):
     title: str = Field(max_length=200)
 
+
 class Item(ItemBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
     owner_id: int = Field(foreign_key="user.id")
 
+
 class ItemCreate(ItemBase): ...
+
 
 class ItemPublic(ItemBase):
     id: int
+
 
 class ItemUpdate(SQLModel):
     title: str | None = None
@@ -153,19 +164,25 @@ class ItemUpdate(SQLModel):
 ```python
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
     SQLModel.metadata.create_all(engine)
+
     def session_override() -> Iterator[Session]:
         with Session(engine) as session:
             yield session
+
     app.dependency_overrides[get_session] = session_override
     yield TestClient(app)
     app.dependency_overrides.clear()
+
 
 def test_create_item_returns_it(client: TestClient) -> None:
     response = client.post("/items/", json={"title": "Lamp"})
     assert response.status_code == 201
     assert response.json() == {"id": 1, "title": "Lamp"}
+
 
 def test_create_item_without_title_is_422(client: TestClient) -> None:
     response = client.post("/items/", json={})

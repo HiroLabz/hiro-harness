@@ -1,7 +1,7 @@
 // `hiro-harness init`: sets a project up for the harness, new or existing. Run it again
 // after upgrading the package: it refreshes what the harness owns and leaves the rest.
 //
-//   hiro-harness init [project-dir] [--dry-run] [--preset nextjs|react-vite|node|react-native|library]
+//   hiro-harness init [project-dir] [--dry-run] [--preset nextjs|react-vite|node|react-native|library|flutter|dart|php|python]
 //                      [--pm pnpm|npm|yarn|bun] [--base <branch>] [--hooks auto|githooks|integrate|none]
 //
 // `hiro-harness install` is the usual way in: it asks, adds the dependency, then runs this.
@@ -20,12 +20,13 @@
 //     .github/workflows/verify.yml, docs/agents/README.md, .claude/skills/verify-app/app.md,
 //     the verify, verify:changed, verify:staged, verify:fast, pr and prepare scripts
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BASELINE_FILE, CONFIG_FILE, DEFAULTS, HOOKS_PATH, LEGACY_HOOKS_PATH, loadConfig, script } from './lib/config.mjs';
 import { routeCoverage } from './lib/e2e-coverage.mjs';
-import { allDependencies, detectBase, detectStack, openapiCommand, pythonProjects, pythonSteps, webAppDirs, workspacePackageDirs } from './lib/detect.mjs';
+import { allDependencies, detectBase, detectStack, hasOtherLanguage, notAProject, openapiCommand, pythonProjects, pythonSteps, webAppDirs, workspacePackageDirs } from './lib/detect.mjs';
+import { ciSetup, dartProjects, dartSteps, phpProjects, phpSteps } from './lib/projects.mjs';
 import { GIT_HOOKS, PACKAGE_MANAGERS, detectPackageManager } from './lib/preflight.mjs';
 import { scanTests } from './lib/tests-scan.mjs';
 
@@ -70,6 +71,11 @@ const PRESETS = {
     { name: 'test', suggest: 'vitest run' },
     { name: 'build', suggest: 'tsc -p tsconfig.json', fast: false },
   ],
+  // Their steps come from the Dart, PHP and Python projects found (lib/projects.mjs).
+  flutter: [],
+  dart: [],
+  php: [],
+  python: [],
   'react-native': [
     { name: 'typecheck', suggest: 'tsc --noEmit' },
     { name: 'lint', suggest: 'eslint .' },
@@ -94,7 +100,13 @@ if (positional.length > 1 || args.includes('--help')) {
 }
 const dryRun = args.includes('--dry-run');
 const target = resolve(positional[0] ?? '.');
-if (!existsSync(join(target, 'package.json'))) {
+const wrongPlace = notAProject(target);
+if (wrongPlace) die(wrongPlace);
+// A Dart, PHP or Python repository has no package.json. The harness runs from node_modules
+// there too, so init writes a small private one.
+const otherLanguage = hasOtherLanguage(target);
+const madePackage = !existsSync(join(target, 'package.json')) && otherLanguage;
+if (!existsSync(join(target, 'package.json')) && !otherLanguage) {
   die(`${target} has no package.json. Scaffold the app first (create-next-app, create-expo-app, your server starter), add ${PACKAGE} as a dev dependency, then run init.`);
 }
 
@@ -135,6 +147,7 @@ function readJson(path) {
 function fill(text, values) {
   return text.replace(/\{\{([A-Z0-9_]+)\}\}/g, (whole, key) => values[key] ?? whole);
 }
+const filesUnder = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((item) => item.isFile()).map((item) => relative(dir, join(item.parentPath ?? item.path, item.name)).replaceAll('\\', '/')).sort();
 const template = (name) => readFileSync(join(TEMPLATES, name), 'utf8');
 
 // --- git -------------------------------------------------------------------------------------
@@ -148,7 +161,8 @@ if (!isRepo) {
 }
 
 // --- what kind of project is this? -----------------------------------------------------------
-const pkg = readJson('package.json');
+const pkg = madePackage ? { private: true, scripts: {} } : readJson('package.json');
+if (madePackage) log('create', 'package.json (private, only to install and run the harness)');
 // In a monorepo the framework is a dependency of a workspace package, not of the root.
 const dependencies = allDependencies(target);
 const pm = option('--pm') ?? detectPackageManager(target);
@@ -177,8 +191,12 @@ const detectedHooks = husky || lefthook || ownHooksPath ? 'integrate' : 'githook
 const python = pythonProjects(target);
 for (const project of python) {
   const where = project.dir === '.' ? 'the root' : `${project.dir}/`;
-  if (!project.uv) notes.push(`${where} is a Python project without a uv.lock, so verify has no steps for it. Run \`uv lock\` there and run init again, or add its checks as steps in ${CONFIG_FILE}.`);
-  else if (pythonSteps(project).length === 0) notes.push(`${where} is a uv project that lists none of pytest, ruff, ty or mypy, so verify has no steps for it. Add them (\`uv add --dev pytest ruff ty\`) and run init again.`);
+  if (pythonSteps(project).length === 0) notes.push(`${where} is a Python project that lists none of pytest, ruff, ty or mypy, so verify has no steps for it. Add them (for uv: \`uv add --dev pytest ruff ty\`), then add its checks as steps in ${CONFIG_FILE}.`);
+}
+const dart = dartProjects(target);
+const php = phpProjects(target);
+for (const project of php) {
+  if (phpSteps(project).length === 0) notes.push(`${project.dir === '.' ? 'composer.json' : `${project.dir}/composer.json`} lists no formatter, static analysis or test tool, so verify has no steps for it. Add them (\`composer require --dev laravel/pint phpstan/phpstan pestphp/pest\`), then add its checks as steps in ${CONFIG_FILE}.`);
 }
 const base = option('--base') ?? detectBase(target);
 
@@ -187,15 +205,15 @@ const base = option('--base') ?? detectBase(target);
 // paths are the web packages' source and the Python services' code.
 function e2eConfig() {
   const web = BROWSER_PRESETS.includes(preset);
-  if (!web) return { ...DEFAULTS.e2e };
+  if (!web) return { ...DEFAULTS.e2e, ...mobileE2e() };
   const at = (dir) => (dir === '.' ? '' : `${dir}/`);
   const webDirs = webAppDirs(target);
-  const services = python.filter((project) => project.uv);
+  const services = python.filter((project) => project.uv || pythonSteps(project).length > 0);
   const appPaths = [
     ...(webDirs.length > 0 ? webDirs : ['.']).flatMap((dir) => [`${at(dir)}src/**`, `${at(dir)}app/**`, `${at(dir)}components/**`]),
     ...services.map((project) => `${at(project.dir)}**/*.py`),
   ];
-  const apiCommand = services.map((project) => openapiCommand(target, project)).find(Boolean) ?? null;
+  const apiCommand = services.filter((project) => project.uv).map((project) => openapiCommand(target, project)).find(Boolean) ?? null;
   return {
     ...DEFAULTS.e2e,
     requireScreenshots: true,
@@ -205,6 +223,28 @@ function e2eConfig() {
     requireSpecUpdate: true,
     appPaths: [...new Set(appPaths)],
   };
+}
+
+// Flutter's integration tests and React Native's Maestro or Detox flows need a device, so CI
+// setup is the project's. What verify can hold without one: app changes come with a flow.
+function mobileE2e() {
+  if (preset === 'flutter') {
+    const apps = dart.filter((project) => project.flutter);
+    if (!apps.some((project) => project.integration)) {
+      notes.push('This Flutter app has no integration tests. Add integration_test (or patrol), then set e2e.requireSpecUpdate and e2e.appPaths in harness.config.json, so app changes come with a test.');
+      return {};
+    }
+    const at = (dir) => (dir === '.' ? '' : `${dir}/`);
+    return { specPattern: '(^|/)(integration_test|patrol_test)/.*_test\\.dart$', requireSpecUpdate: true, appPaths: apps.map(({ dir }) => `${at(dir)}lib/**/*.dart`) };
+  }
+  if (preset === 'react-native') {
+    if (!has('.maestro') && !has('e2e')) {
+      notes.push('This React Native app has no end-to-end flows. Add Maestro (.maestro/) or Detox (e2e/), then set e2e.requireSpecUpdate and e2e.appPaths in harness.config.json, so app changes come with a flow.');
+      return {};
+    }
+    return { specPattern: '(^|/)\\.maestro/.*\\.ya?ml$|(^|/)e2e/.*\\.(spec|test|e2e)\\.[cm]?[jt]sx?$', requireSpecUpdate: true, appPaths: ['src/**', 'app/**', 'components/**', 'App.{js,jsx,ts,tsx}'] };
+  }
+  return {};
 }
 
 const freshConfig = {
@@ -219,6 +259,7 @@ const freshConfig = {
   commit: DEFAULTS.commit,
   hooks: hooksOption && hooksOption !== 'auto' ? hooksOption : detectedHooks,
   e2e: e2eConfig(),
+  review: { independentVerdict: true },
   verify: {
     steps: [
       ...PRESETS[preset].map(({ name, fast }) => ({
@@ -227,7 +268,9 @@ const freshConfig = {
         ...(fast === false && { tier: 'full' }),
       })),
       // Python services beside the JavaScript (a FastAPI `api/`): their own uv steps.
-      ...python.filter((project) => project.uv).flatMap(pythonSteps),
+      ...python.flatMap(pythonSteps),
+      ...dart.flatMap(dartSteps),
+      ...php.flatMap(phpSteps),
     ],
   },
   stopHook: DEFAULTS.stopHook,
@@ -285,8 +328,11 @@ values.BROWSER_STEP = browser ? ' Everything a user can see has a Playwright tes
 values.SCREENSHOTS_SECTION = browser ? template('pull_request_screenshots.md') : '';
 // The coding standards: written once, then the project's to edit.
 const STANDARD_DOCS = [
-  ['typescript', true],
+  ['typescript', !['flutter', 'dart', 'php', 'python'].includes(preset)],
+  ['react-native', preset === 'react-native'],
   ['python', python.length > 0],
+  ['dart', dart.length > 0],
+  ['php', php.length > 0],
 ].filter(([, wanted]) => wanted).map(([name]) => `docs/agents/standards/${name}.md`);
 values.STANDARDS = `\nCode follows the project's standards: ${STANDARD_DOCS.map((path) => `\`${path}\``).join(' and ')}. Read the one for the language you change before you write code, and hold new code to it.\n`;
 
@@ -333,6 +379,25 @@ for (const skill of ['verify-app', 'maintain-docs', 'harness-setup', ...(browser
   write(path, fill(template(`skills/${skill}/SKILL.md`), values));
   log(existed ? 'update' : 'create', path);
 }
+// The engineering skill: its SKILL.md plus folders read on demand, all the harness's.
+const ENGINEERING = '.claude/skills/engineering';
+if (has(`${ENGINEERING}/SKILL.md`) && !read(`${ENGINEERING}/SKILL.md`).includes(MANAGED_SKILL)) {
+  log('keep', `${ENGINEERING} (the project's own skill of that name)`);
+  notes.push('The project already has its own "engineering" skill, so the harness\'s was not written.');
+} else {
+  const existed = has(ENGINEERING);
+  for (const file of filesUnder(join(TEMPLATES, 'skills/engineering'))) write(`${ENGINEERING}/${file}`, fill(template(`skills/engineering/${file}`), values));
+  log(existed ? 'update' : 'create', `${ENGINEERING}/ (playbooks, methods and principles)`);
+}
+const VERIFIER_AGENT = '.claude/agents/independent-verifier.md';
+if (has(VERIFIER_AGENT) && !read(VERIFIER_AGENT).includes(MANAGED_SKILL)) {
+  log('keep', `${VERIFIER_AGENT} (the project's own agent of that name)`);
+} else {
+  const existed = has(VERIFIER_AGENT);
+  write(VERIFIER_AGENT, fill(template('independent-verifier.md'), values));
+  log(existed ? 'update' : 'create', VERIFIER_AGENT);
+}
+if (!config.review?.independentVerdict) notes.push(`To require an independent verdict before a pull request, set "review": { "independentVerdict": true } in ${CONFIG_FILE}.`);
 for (const path of STANDARD_DOCS) createOnce(path, template(`standards/${path.split('/').pop()}`));
 if (browser) createOnce('.claude/skills/e2e-tests/e2e.md', template('skills/e2e-tests/e2e.md'));
 // The project's half of verify-app: how this app is started, signed in to and inspected.
@@ -405,7 +470,9 @@ const artifacts = browser
   : '';
 // Python services run their steps through uv.
 const uv = python.some((project) => project.uv) ? '\n      - uses: astral-sh/setup-uv@v6' : '';
-createOnce('.github/workflows/verify.yml', fill(template('verify.workflow.yml'), { ...values, SETUP: `${setup}${uv}\n      - run: ${PACKAGE_MANAGERS[pm].ci}${browsers}`, ARTIFACTS: artifacts }));
+const others = python.filter((project) => !project.uv && pythonSteps(project).length > 0);
+const languages = [others.length > 0 && ciSetup.pip(others), dart.length > 0 && ciSetup.dart(dart), php.length > 0 && ciSetup.php(php)].filter(Boolean).map((part) => `\n${part}`).join('');
+createOnce('.github/workflows/verify.yml', fill(template('verify.workflow.yml'), { ...values, SETUP: `${setup}${uv}${languages}\n      - run: ${PACKAGE_MANAGERS[pm].ci}${browsers}`, ARTIFACTS: artifacts }));
 createOnce('docs/agents/README.md', template('agents-README.md'));
 
 // --- package.json ----------------------------------------------------------------------------
@@ -426,7 +493,7 @@ const replaced = pkg.scripts.prepare === 'hiro-harness setup' && wanted.prepare 
 if (replaced.length > 0) delete pkg.scripts.prepare;
 const added = Object.keys(wanted).filter((name) => !(name in pkg.scripts));
 for (const name of added) pkg.scripts[name] = wanted[name];
-if (added.length > 0) {
+if (added.length > 0 || madePackage) {
   write('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
   log('update', `package.json (${replaced.length > 0 ? 'replace' : 'add'} scripts: ${added.join(', ')})`);
 }
@@ -450,10 +517,15 @@ if (browser) {
 }
 const harnessSpec = String({ ...pkg.dependencies, ...pkg.devDependencies }[PACKAGE] ?? '');
 if (/^(github:|git\+|git@|https:\/\/github\.com)/.test(harnessSpec)) {
-  notes.push(`${PACKAGE} is installed from git (${harnessSpec}). The repository is private, so CI can't install it until the project has a HARNESS_TOKEN secret: a fine-grained token with read access to its contents. .github/workflows/verify.yml uses it.`);
+  notes.push(`${PACKAGE} is installed from git (${harnessSpec}). If that repository is private, CI needs a HARNESS_TOKEN secret: a fine-grained token with read access to its contents. A public one needs nothing.`);
 }
 if (pm === 'pnpm' && !pkg.packageManager) {
   notes.push('CI installs pnpm from package.json\'s "packageManager" field, which is missing. Add it, for example "packageManager": "pnpm@<version>".');
+}
+
+if (otherLanguage && !(has('.gitignore') && /^\/?node_modules\/?\s*$/m.test(read('.gitignore')))) {
+  write('.gitignore', `${has('.gitignore') ? `${read('.gitignore').trimEnd()}\n` : ''}node_modules/\n`);
+  log('update', '.gitignore (node_modules/, where the harness is installed)');
 }
 
 // --- the git hooks ---------------------------------------------------------------------------

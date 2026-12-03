@@ -16,7 +16,7 @@ instead: run that. Never work around a refusal.
 | 3. Plan | In plan mode, on the issue's own branch and worktree. Say which files change, the test you'll write first, and how you'll show each criterion in the running app. Wait for the plan to be read. | The person reading it |
 | 4. Implement | A failing test first, then the code that passes it. Stay inside the issue's scope. | Types, lint, the guards |
 | 5. Verify | `{{VERIFY_CHANGED}}` exits 0, and you have shown each acceptance criterion working in the running app.{{BROWSER_STEP}} | The Stop hook runs it whenever you try to finish; CI runs the full gate |
-| 6. PR and close | AI review first, then `{{PR}}`. Then link the PR on the ClickUp task, move the issue, add a one-line summary. | The `pr` script, then CI |
+| 6. PR and close | AI review, then a verdict from an agent that did not write the change, then `{{PR}}`. Then link the PR on the ClickUp task, move the issue, add a one-line summary. | The `pr` script, then CI |
 
 A red verify always goes back to step 4. Nothing leaves step 5 red.
 
@@ -147,6 +147,7 @@ repeats first.
 - [ ] `{{VERIFY}}` exits 0 locally and in CI
 - [ ] Each acceptance criterion was checked in the running app, and what it saved was confirmed
 - [ ] Each ticked criterion in the pull request carries its evidence: `- [x] <criterion> — <how it was checked>`
+- [ ] An agent that did not write the change compared the old and new behaviour and passed it
 - [ ] No test skipped and no baseline lowered without a reason a person recorded
 - [ ] A mistake made twice now has a check
 - [ ] Merged and deployed, or behind a flag with a rollout plan

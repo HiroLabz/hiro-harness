@@ -1,9 +1,11 @@
 // What kind of project is this? Read by `init` and `install`, from files only: nothing here
 // runs the project's tools.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, parse } from 'node:path';
 import { HOOKS_PATH, LEGACY_HOOKS_PATH } from './config.mjs';
+import { dartProjects, phpProjects, projectDirs } from './projects.mjs';
 import { detectPackageManager, isYarnPnp } from './preflight.mjs';
 
 function readJson(path) {
@@ -75,8 +77,39 @@ export function detectStack(root) {
   if (deps.next) return 'nextjs';
   if (deps['react-native'] || deps.expo) return 'react-native';
   if (deps.vite && (deps.react || deps.vue || deps.svelte || deps['solid-js'])) return 'react-vite';
+  // A repository whose root is another language's, or that has no JavaScript of its own. A
+  // package.json there (Laravel's asset build, the harness itself) does not make it a Node app.
+  const typescript = existsSync(join(root, 'tsconfig.json')) || Boolean(deps.typescript);
+  if (!typescript) {
+    const dart = dartProjects(root);
+    const order = [
+      ['flutter', dart.filter((project) => project.flutter)],
+      ['dart', dart.filter((project) => !project.flutter)],
+      ['php', phpProjects(root)],
+      ['python', pythonProjects(root)],
+    ].filter(([, projects]) => projects.length > 0);
+    const atRoot = order.find(([, projects]) => projects.some(({ dir }) => dir === '.'));
+    if (atRoot) return atRoot[0];
+    if (order.length > 0 && !hasOwnScripts(root)) return order[0][0];
+  }
   return 'node';
 }
+
+const hasOwnScripts = (root) => Object.keys(readJson(join(root, 'package.json'))?.scripts ?? {}).some((name) => /^(?:test|build|lint|typecheck)$/.test(name));
+
+// A home folder, or a folder that holds other repositories, is not one project: installing
+// there would create a repository around them. Returns why, or null.
+export function notAProject(root) {
+  const real = (path) => { try { return realpathSync(path); } catch { return path; } };
+  const at = real(root);
+  if (at === real(homedir()) || at === parse(at).root) return `${root} is not a project folder.`;
+  if (git(root, ['rev-parse', '--show-toplevel']).ok) return null;
+  const inside = projectDirs(root, 1).filter((dir) => dir !== '.' && existsSync(join(root, dir, '.git')));
+  return inside.length > 0 ? `${root} is not a git repository and holds others (${inside.slice(0, 3).join(', ')}). Run this inside one of them.` : null;
+}
+
+// Is there anything here the harness can check without a package.json?
+export const hasOtherLanguage = (root) => dartProjects(root).length + phpProjects(root).length + pythonProjects(root).length > 0;
 
 const branchExists = (root, name) =>
   git(root, ['rev-parse', '--verify', '-q', `refs/heads/${name}`]).ok || git(root, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${name}`]).ok;
@@ -115,28 +148,25 @@ export function detect(root) {
   };
 }
 
-// Python projects run with uv: a pyproject.toml beside a uv.lock, at the root or in a
-// top-level folder (a monorepo's `api/`). Which checks they can run is read from the
-// pyproject's text: the tools it lists as dependencies.
+// Python projects: a pyproject.toml or requirements*.txt. uv when there is a uv.lock, Poetry
+// when there is a poetry.lock, else the python3 on the PATH. Which checks they can run is
+// read from the tools they list.
 export function pythonProjects(root) {
-  const dirs = ['.'];
-  for (const name of readdirSync(root)) {
-    if (name.startsWith('.') || name === 'node_modules') continue;
-    try {
-      if (statSync(join(root, name)).isDirectory()) dirs.push(name);
-    } catch {
-      // a broken link: not a project
-    }
-  }
   const found = [];
-  for (const dir of dirs) {
-    const pyproject = join(root, dir, 'pyproject.toml');
-    if (!existsSync(pyproject)) continue;
-    const text = readFileSync(pyproject, 'utf8');
-    const listed = (tool) => new RegExp(`["'\\s]${tool}(?:[\\[<>=~!;\\s"']|$)`, 'm').test(text);
+  for (const dir of projectDirs(root)) {
+    const names = readdirSync(join(root, dir));
+    const requirements = names.filter((name) => /^requirements.*\.txt$/.test(name)).sort();
+    const pyproject = names.includes('pyproject.toml');
+    // A requirements file alone, below the first level, is usually a tool's, not a project.
+    if (!pyproject && (requirements.length === 0 || dir.includes('/'))) continue;
+    const text = [...(pyproject ? ['pyproject.toml'] : []), ...requirements].map((name) => readFileSync(join(root, dir, name), 'utf8')).join('\n');
+    const listed = (tool) => new RegExp(`(?:^|["'\\s])${tool}(?:[\\[<>=~!;\\s"']|$)`, 'm').test(text);
+    const uv = names.includes('uv.lock');
     found.push({
       dir,
-      uv: existsSync(join(root, dir, 'uv.lock')),
+      uv,
+      runner: uv ? 'uv' : names.includes('poetry.lock') ? 'poetry' : 'python',
+      install: names.includes('poetry.lock') ? 'pipx install poetry && poetry install' : requirements.length > 0 ? requirements.map((name) => `python3 -m pip install -r ${name}`).join(' && ') : 'python3 -m pip install -e .',
       pytest: listed('pytest'),
       ruff: listed('ruff'),
       ty: listed('ty'),
@@ -146,14 +176,31 @@ export function pythonProjects(root) {
   return found;
 }
 
+// Poetry and plain Python run inside the project's folder.
+function otherPythonSteps(project) {
+  const { dir } = project;
+  const at = dir === '.' ? '' : `${dir}/`;
+  const label = dir === '.' ? 'py' : dir.replaceAll('/', '-');
+  const step = (name, tool, rest) => {
+    const command = project.runner === 'poetry' ? `poetry run ${tool} ${rest}` : `python3 -m ${tool} ${rest}`;
+    return { name: `${label}:${name}`, run: (dir === '.' ? command : `cd ${dir} && ${command}`).trim(), paths: [`${at}**`] };
+  };
+  return [
+    ...(project.ruff ? [step('lint', 'ruff', 'check .'), step('format', 'ruff', 'format --check .')] : []),
+    ...(project.mypy ? [step('typecheck', 'mypy', '.')] : project.ty ? [step('typecheck', 'ty', 'check')] : []),
+    ...(project.pytest ? [step('test', 'pytest', '')] : []),
+  ];
+}
+
 // The verify steps for one uv project. Commands that take {files} use --project, which
 // keeps the working directory at the root so the paths git reports still resolve; the
 // others run inside the project with --directory, where pytest and the type checker find
 // their config and imports.
 export function pythonSteps(project) {
+  if (project.runner !== 'uv') return otherPythonSteps(project);
   const { dir } = project;
   const at = dir === '.' ? '' : `${dir}/`;
-  const label = dir === '.' ? 'py' : dir;
+  const label = dir === '.' ? 'py' : dir.replaceAll('/', '-');
   const inside = dir === '.' ? 'uv run' : `uv run --directory ${dir}`;
   const fromRoot = dir === '.' ? 'uv run' : `uv run --project ${dir}`;
   const py = [`${at}**/*.py`];

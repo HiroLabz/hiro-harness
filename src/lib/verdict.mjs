@@ -1,0 +1,86 @@
+// The independent verdict: an agent that did not write the change compared the base with
+// the head, and recorded PASS, PASS+NOTES or FAIL. It is tied to the exact tree, like a
+// verify pass, and only docs may change after it.
+//   <git-dir>/harness/verdict.json   (per worktree, never committed)
+//
+// The bash guard lets only the independent-verifier subagent record one. That holds for a
+// Claude Code session that plays by its hooks; it is not a defence against someone writing
+// the file by hand. A person reads the report in the pull request.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { script } from './config.mjs';
+import { fingerprint, git, headSha, passCovers, stateDir } from './git.mjs';
+import { matchesAny } from './glob.mjs';
+
+export const VERIFIER = 'independent-verifier';
+export const RESULTS = ['PASS', 'PASS+NOTES', 'FAIL'];
+export const HEADING = 'Independent verification';
+const SECTIONS = ['Criteria', 'Old behavior', 'New behavior', 'Findings'];
+
+export function reportProblems(result, report) {
+  const problems = [];
+  for (const heading of SECTIONS) {
+    const match = new RegExp(`^## ${heading}[ \\t]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(report);
+    const text = (match?.[1] ?? '').trim();
+    const least = heading === 'Findings' ? 4 : 10;
+    if (text.length < least || /^<.*>$/.test(text)) problems.push(`The report needs a filled "## ${heading}" section.`);
+    if (heading === 'Criteria' && text) {
+      const lines = text.split('\n').filter((line) => /^\s*[-*]\s/.test(line));
+      if (lines.length === 0 || lines.some((line) => !/:\s*(PASS|FAIL)\b/.test(line))) problems.push('Each criterion is a list item ending in ": PASS" or ": FAIL".');
+      else if (result !== 'FAIL' && lines.some((line) => /:\s*FAIL\b/.test(line))) problems.push(`A criterion is FAIL, so the result cannot be ${result}.`);
+    }
+  }
+  return problems;
+}
+
+export function mergeBase(root, config) {
+  for (const ref of [`origin/${config.branches.base}`, config.branches.base]) {
+    const found = git(root, ['merge-base', 'HEAD', ref]);
+    if (found.ok && found.out) return found.out;
+  }
+  return '';
+}
+
+export function recordVerdict(root, config, { result, report }) {
+  const verdict = { result, report: report.trim(), fingerprint: fingerprint(root), head: headSha(root), base: mergeBase(root, config), at: new Date().toISOString() };
+  writeFileSync(join(stateDir(root), 'verdict.json'), `${JSON.stringify(verdict, null, 2)}\n`);
+  return verdict;
+}
+
+export function readVerdict(root) {
+  const file = join(stateDir(root) ?? '', 'verdict.json');
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function docsOnlyBranch(root, config) {
+  const base = mergeBase(root, config);
+  if (!base) return false;
+  const changed = git(root, ['diff', '--name-only', base, 'HEAD']).out.split('\n').filter(Boolean);
+  return changed.length > 0 && changed.every((file) => matchesAny(file, config.verify.docsOnly));
+}
+
+// What stands between this tree and a pull request, or null.
+export function verdictProblem(root, config) {
+  if (!config.review?.independentVerdict || docsOnlyBranch(root, config)) return null;
+  const how = 'Spawn a fresh `independent-verifier` agent (.claude/skills/engineering/SKILL.md, "Independent verification").';
+  const verdict = readVerdict(root);
+  if (!verdict) return `No independent verdict is recorded. ${how}`;
+  if (!passCovers(root, verdict.fingerprint, fingerprint(root), config.verify.docsOnly, matchesAny)) return `The independent verdict is for another tree (${String(verdict.head).slice(0, 9)}). The code changed after it. ${how}`;
+  if (verdict.result === 'FAIL') return `The independent verdict is FAIL. Fix what it found, run \`${script(config, 'verify:changed')}\`, then: ${how}`;
+  if (!RESULTS.includes(verdict.result)) return `The recorded verdict is not valid. ${how}`;
+  return null;
+}
+
+export function verdictSection(root, config) {
+  if (!config.review?.independentVerdict) return null;
+  if (docsOnlyBranch(root, config)) return `## ${HEADING}\n\nNot applicable: this branch changes only docs.`;
+  const verdict = readVerdict(root);
+  // Headings one level down, so the report stays inside this section.
+  const report = verdict.report.replace(/^## /gm, '### ');
+  return `## ${HEADING}\n\n**${verdict.result}** on ${verdict.head}, compared with ${verdict.base || 'the base'}.\n\n${report}`;
+}

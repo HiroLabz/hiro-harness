@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASELINE_FILE as BASELINE, loadConfig } from './lib/config.mjs';
 import { git, repoRoot } from './lib/git.mjs';
+import { HEADING } from './lib/verdict.mjs';
 import { branchProblem, headerProblems, isProtected } from './lib/rules.mjs';
 
 const root = repoRoot(process.cwd()) ?? process.cwd();
@@ -31,6 +32,12 @@ if (!isProtected(head, config)) {
     problems.push(`A ${config.branches.types.join(' or ')} branch targets ${config.branches.base}, not ${base}.`);
   }
   problems.push(...headerProblems(title, config).map((problem) => `Title: ${problem}`));
+  // Workflows written before 0.2 don't pass the body. That the verdict is for this head is
+  // the `pr` command's to hold: the body in the event is from before a push.
+  if (config.review?.independentVerdict && process.env.PR_BODY !== undefined) {
+    const section = new RegExp(`^## ${HEADING}\\s+(\\*\\*PASS(?:\\+NOTES)?\\*\\* on [0-9a-f]{40}|Not applicable: this branch changes only docs)`, 'm');
+    if (!section.test(process.env.PR_BODY.replace(/\r/g, ''))) problems.push(`The body has no passing "## ${HEADING}" section. Open the PR with the \`pr\` script, which writes it.`);
+  }
 }
 
 // The test counts are verify --check's to judge, against the merge base. What this checks

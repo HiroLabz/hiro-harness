@@ -29,20 +29,20 @@ jobs:
         with:
           # The ratchet compares test counts with where this branch left its base.
           fetch-depth: 0
-      # hiro-harness is a private repository, so the install needs a token that can read it:
-      # a HARNESS_TOKEN secret (a fine-grained token with read access to HiroLabz/hiro-harness
-      # contents). Without the secret this step does nothing and the install fails.
-      - name: Access to the private hiro-harness repository
+      # Only for installing hiro-harness from a private repository: a HARNESS_TOKEN secret (a
+      # fine-grained token that can read its contents). Without the secret this does nothing.
+      - name: Access to a private hiro-harness
         env:
           HARNESS_TOKEN: ${{ secrets.HARNESS_TOKEN }}
         run: |
-          if [ -z "$HARNESS_TOKEN" ]; then echo "::warning::No HARNESS_TOKEN secret: the private hiro-harness install will fail."; exit 0; fi
+          if [ -z "$HARNESS_TOKEN" ]; then exit 0; fi
           git config --global url."https://x-access-token:${HARNESS_TOKEN}@github.com/HiroLabz/".insteadOf "https://github.com/HiroLabz/"
 {{SETUP}}
       - name: Pull request rules
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
           PR_HEAD_REF: ${{ github.head_ref }}
           PR_BASE_REF: ${{ github.base_ref }}
         run: node node_modules/hiro-harness/bin/hiro-harness.mjs check-pr

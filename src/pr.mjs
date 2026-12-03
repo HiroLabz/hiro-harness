@@ -25,6 +25,7 @@ import { coveringPass, currentBranch, fingerprint, repoRoot } from './lib/git.mj
 import { matchesAny } from './lib/glob.mjs';
 import { logDecision } from './lib/decisions.mjs';
 import { prProblems } from './lib/pr-check.mjs';
+import { verdictProblem, verdictSection } from './lib/verdict.mjs';
 import { headerProblems, issueIdFromBranch } from './lib/rules.mjs';
 
 const args = process.argv.slice(2);
@@ -56,6 +57,8 @@ function section(body, heading) {
 }
 
 const problems = prProblems(root, config);
+const unverified = verdictProblem(root, config);
+if (unverified) problems.push(unverified);
 const updating = args.includes('--update');
 const number = option('--update');
 if (updating && !/^\d+$/.test(number ?? '')) {
@@ -74,6 +77,7 @@ function verificationFor(pass) {
     '```',
   ].join('\n');
 }
+const INDEPENDENT = /^##\s+Independent verification\s*$[\s\S]*?(?=^##\s|(?![\s\S]))/m;
 const VERIFICATION = /^##\s+Verification\s*$[\s\S]*?(?=^##\s|(?![\s\S]))/m;
 
 if (updating) {
@@ -104,7 +108,9 @@ if (updating) {
     process.exit(1);
   }
   const current = String(pr.body ?? '').replace(/\n+$/, '');
-  const next = VERIFICATION.test(current) ? current.replace(VERIFICATION, () => `${verificationFor(pass)}\n\n`).trimEnd() : `${current}\n\n${verificationFor(pass)}`;
+  const put = (text, pattern, section) => (pattern.test(text) ? text.replace(pattern, () => `${section}\n\n`).trimEnd() : `${text.trimEnd()}\n\n${section}`);
+  const independent = verdictSection(root, config);
+  const next = put(independent ? put(current, INDEPENDENT, independent) : current, VERIFICATION, verificationFor(pass));
   const file = join(mkdtempSync(join(tmpdir(), 'harness-pr-')), 'body.md');
   writeFileSync(file, `${next}\n`);
   const edited = spawnSync('gh', ['pr', 'edit', number, '--body-file', file], { cwd: root, stdio: 'inherit' });
@@ -166,6 +172,9 @@ if (body) {
       problems.push(`These screenshots are listed but are not in this checkout: ${missing.join(', ')}. Run the Playwright tests again, or fix the paths.`);
     }
   }
+  if (config.review?.independentVerdict && /^##\s+Independent verification\s*$/im.test(body)) {
+    problems.push('Remove your own "## Independent verification" section: this command writes it from the recorded verdict.');
+  }
   if (/^##\s+Verification\s*$/im.test(body)) {
     problems.push('Remove your own "## Verification" section: this command writes it from the recorded verify run.');
   }
@@ -183,7 +192,8 @@ if (!pass?.summary) {
   process.exit(1);
 }
 const verification = verificationFor(pass);
-const finalBody = `${body.trimEnd()}\n\n${verification}\n`;
+const independent = verdictSection(root, config);
+const finalBody = `${[body.trimEnd(), independent, verification].filter(Boolean).join('\n\n')}\n`;
 
 if (args.includes('--dry-run')) {
   console.log(finalBody);

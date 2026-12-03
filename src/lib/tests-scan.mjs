@@ -1,5 +1,5 @@
 // Static facts about the project's tests, read from the files and never from a runner, so
-// they hold for jest, vitest, node:test, Playwright and pytest alike:
+// they hold for jest, vitest, node:test, Playwright, pytest, dart test, flutter test, PHPUnit and Pest alike:
 //   - how many test files and test cases there are (the ratchet: may rise, never fall)
 //   - which tests are skipped or focused without a recorded reason
 //   - which Playwright specs never capture a screenshot
@@ -7,15 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './git.mjs';
+import { testLanguage } from './languages.mjs';
 
-const CASE = /(?:^|[^\w.$])(?:it|test)(?:\.(?:each|concurrent|failing|only|skip)\b[^(`]*)?\s*[(`]/g;
-const SKIP = /\b(?:describe|it|test)\.(?:skip|only|todo)\b|(?:^|[^\w.$])(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/;
-// pytest: a test is a `def test…` function or method; a skip is a skip/skipif/xfail mark,
-// a `pytest.skip(` call or a unittest skip decorator.
-const PY_CASE = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
-const PY_SKIP = /@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b/;
-const isPython = (path) => /\.py$/.test(path ?? '');
-const countCases = (source, path) => (source.match(isPython(path) ? PY_CASE : CASE) ?? []).length;
+const countCases = (source, path) => testLanguage(path).cases(source);
 // `// harness-allow: <reason>` (`# harness-allow: <reason>` in Python) on the same line or
 // the line above records why.
 const ALLOW = /harness-allow:\s*\S/;
@@ -29,16 +23,16 @@ export function isBrowserSpec(path, config) {
   return new RegExp(config.e2e.specPattern).test(path);
 }
 
-export const isVendored = (path) => /(^|\/)(node_modules|\.venv|\.next|\.claude\/skills)\//.test(path);
+export const isVendored = (path) => /(^|\/)(node_modules|vendor|\.venv|venv|\.next|\.dart_tool|\.claude\/skills)\//.test(path);
 
 export function isTestFile(path, config) {
   return new RegExp(config.tests.filePattern).test(path);
 }
 
 // Skip or focus markers in a piece of test source that carry no recorded reason. The path
-// picks the language: a .py file is read as pytest, anything else as JavaScript.
+// picks the language (lib/languages.mjs).
 export function unexplainedSkips(source, path) {
-  const skip = isPython(path) ? PY_SKIP : SKIP;
+  const { skip } = testLanguage(path);
   const lines = source.split('\n');
   const found = [];
   lines.forEach((line, index) => {
