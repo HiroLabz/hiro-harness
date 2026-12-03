@@ -64,6 +64,33 @@ export function docsOnlyBranch(root, config) {
   return changed.length > 0 && changed.every((file) => matchesAny(file, config.verify.docsOnly));
 }
 
+// CI's reading of the section in a pull request's body, or null. CI has no recorded verdict,
+// so this holds what the repository can show: the verdict names a commit of this pull
+// request, with the code of its head, and "only docs" is true. It cannot show who wrote it.
+export function sectionProblem(root, config, body, { head, base }) {
+  const visible = body.replace(/\r/g, '').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  const section = new RegExp(`^## ${HEADING}\\s+(?:\\*\\*PASS(?:\\+NOTES)?\\*\\* on ([0-9a-f]{40})\\b|Not applicable: this branch changes only docs)`, 'm').exec(visible);
+  if (!section) return `The body has no passing "## ${HEADING}" section. Open the PR with the \`pr\` script, which writes it.`;
+  const sha = section[1];
+  const refresh = 'Get a fresh verdict, then run the `pr` script with `--update <number>`. The workflow needs `edited` in its pull_request types to see the new body.';
+  const others = (from) => {
+    const diff = git(root, ['diff', '--name-only', '--no-renames', '-z', from, head]);
+    return diff.ok ? diff.out.split('\0').filter((file) => file && !matchesAny(file, config.verify.docsOnly)) : null;
+  };
+  const few = (files) => `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
+  if (!sha) {
+    const from = git(root, ['merge-base', head, base]);
+    const changed = from.ok ? others(from.out) : null;
+    if (!changed) return `"Only docs" could not be checked against ${base}. Check out the full history (fetch-depth: 0).`;
+    return changed.length > 0 ? `The body says this branch changes only docs, and it changes more than docs: ${few(changed)}. ${refresh}` : null;
+  }
+  const ancestor = (of) => git(root, ['merge-base', '--is-ancestor', sha, of]).ok;
+  if (!ancestor(head) || ancestor(base)) return `The independent verdict is on ${sha.slice(0, 9)}, which is not a commit of this pull request. ${refresh}`;
+  const changed = others(sha);
+  if (!changed) return `The verdict's commit ${sha.slice(0, 9)} could not be compared with the head.`;
+  return changed.length > 0 ? `The independent verdict is on ${sha.slice(0, 9)}, and the code changed after it: ${few(changed)}. ${refresh}` : null;
+}
+
 // What stands between this tree and a pull request, or null.
 export function verdictProblem(root, config) {
   if (!config.review?.independentVerdict || docsOnlyBranch(root, config)) return null;

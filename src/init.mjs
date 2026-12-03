@@ -482,6 +482,7 @@ const wanted = {
   'verify:staged': 'hiro-harness verify --staged',
   'verify:fast': 'hiro-harness verify --fast',
   pr: 'hiro-harness pr',
+  promote: 'hiro-harness promote',
 };
 // Runs on every install, so a fresh clone gets the git hooks switched on. Plain git, so a
 // production install or a Docker build without the package (or without .git) still passes.

@@ -8,6 +8,8 @@ name: Verify
 
 on:
   pull_request:
+    # edited: a refreshed verdict in the body is checked again.
+    types: [opened, synchronize, reopened, edited]
     branches: [{{PROTECTED_LIST}}]
   push:
     branches: [{{PROTECTED_LIST}}]
@@ -43,6 +45,7 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REF: ${{ github.head_ref }}
           PR_BASE_REF: ${{ github.base_ref }}
         run: node node_modules/hiro-harness/bin/hiro-harness.mjs check-pr

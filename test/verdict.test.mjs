@@ -84,14 +84,76 @@ test('a docs-only branch needs no verdict', () => {
   assert.doesNotMatch(harness(cwd, 'verdict', ['show']).stderr, /No independent/);
 });
 
+// What CI sees: the pull request's body and head.
+function ci(cwd) {
+  const env = { ...process.env, PR_TITLE: 'feat: add a thing', PR_HEAD_REF: BRANCH, PR_BASE_REF: 'development', PR_HEAD_SHA: '', GITHUB_EVENT_PATH: '' };
+  return (body, extra = {}) => harness(cwd, 'check-pr', [], { env: body === undefined ? { ...env, ...extra } : { ...env, PR_BODY: body, ...extra } });
+}
+const head = (cwd) => git(cwd, 'rev-parse', 'HEAD').stdout.trim();
+const section = (sha, result = 'PASS') => `## Independent verification\n\n**${result}** on ${sha}, compared with x.\n`;
+
 test('CI wants the section when the workflow passes the body', () => {
   const { cwd } = ready();
-  const env = { ...process.env, PR_TITLE: 'feat: add a thing', PR_HEAD_REF: BRANCH, PR_BASE_REF: 'development' };
-  const check = (body) => harness(cwd, 'check-pr', [], { env: body === undefined ? env : { ...env, PR_BODY: body } });
+  const check = ci(cwd);
   assert.equal(check().status, 0);
   assert.match(check('hello').stderr, /no passing "## Independent verification"/);
-  assert.equal(check(`## Independent verification\r\n\r\n**PASS** on ${'a'.repeat(40)}, x`).status, 0);
-  assert.equal(check(`## Independent verification\n\n**FAIL** on ${'a'.repeat(40)}`).status, 1);
+  assert.equal(check(section(head(cwd)).replaceAll('\n', '\r\n')).status, 0);
+  assert.equal(check(section(head(cwd), 'PASS+NOTES')).status, 0);
+  assert.equal(check(section(head(cwd), 'FAIL')).status, 1);
+});
+
+test('CI does not read a verdict inside an HTML comment', () => {
+  const { cwd } = ready();
+  const check = ci(cwd);
+  assert.match(check(`<!--\n${section(head(cwd))}-->\n`).stderr, /no passing "## Independent/);
+  assert.match(check(`<!--\n${section(head(cwd))}`).stderr, /no passing "## Independent/, 'GitHub hides an unclosed comment too');
+  assert.equal(check(`<!-- a template note -->\n${section(head(cwd))}`).status, 0);
+});
+
+test('CI wants the verdict to name a commit of this pull request with the head\'s code', () => {
+  const { cwd } = ready();
+  const check = ci(cwd);
+  const verified = head(cwd);
+  assert.match(check(section('0'.repeat(40))).stderr, /not a commit of this pull request/);
+  const base = git(cwd, 'rev-parse', 'development').stdout.trim();
+  assert.match(check(section(base)).stderr, /not a commit of this pull request/, 'a commit of the base is not this change');
+
+  writeFileSync(join(cwd, 'notes.md'), 'docs');
+  commitAll(cwd, 'docs: add notes');
+  assert.equal(check(section(verified)).status, 0, 'docs keep the verdict');
+  writeFileSync(join(cwd, 'a.txt'), 'two');
+  commitAll(cwd, 'fix: change the thing');
+  assert.match(check(section(verified)).stderr, /code changed after it: a\.txt/);
+  assert.equal(check(section(head(cwd))).status, 0);
+});
+
+test('CI judges the pull request head, not the merge commit it checks out', () => {
+  const { cwd } = ready();
+  const check = ci(cwd);
+  const verified = head(cwd);
+  git(cwd, 'switch', '-q', 'development');
+  writeFileSync(join(cwd, 'other.txt'), 'x');
+  git(cwd, 'add', '-A');
+  git(cwd, 'commit', '-q', '--no-verify', '-m', 'feat: add other');
+  git(cwd, 'switch', '-q', '--detach', 'HEAD');
+  assert.equal(git(cwd, 'merge', '-q', '--no-ff', '--no-verify', '-m', 'Merge', verified).status, 0);
+  const event = join(scratch(), 'event.json');
+  writeFileSync(event, JSON.stringify({ pull_request: { head: { sha: verified } } }));
+  assert.equal(check(section(verified), { GITHUB_EVENT_PATH: event }).status, 0);
+  assert.equal(check(section(verified), { PR_HEAD_SHA: verified }).status, 0);
+});
+
+test('CI takes "only docs" from the branch, not from the body', () => {
+  const { cwd } = ready();
+  const claim = '## Independent verification\n\nNot applicable: this branch changes only docs.\n';
+  assert.match(ci(cwd)(claim).stderr, /changes more than docs: .*a\.txt/);
+
+  git(cwd, 'switch', '-q', '-C', 'development', 'HEAD');
+  git(cwd, 'switch', '-q', '-c', 'feature/ABC-124-docs');
+  writeFileSync(join(cwd, 'x.md'), 'x');
+  commitAll(cwd, 'docs: add x');
+  const docs = ci(cwd)(claim, { PR_HEAD_REF: 'feature/ABC-124-docs' });
+  assert.equal(docs.status, 0, docs.stderr);
 });
 
 test('init writes the engineering skill, its license notices and the verifier agent', () => {

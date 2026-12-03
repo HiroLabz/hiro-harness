@@ -6,6 +6,7 @@
 //
 //   - the head branch is <type>/<ISSUE-ID>-<slug> and targets the base branch
 //   - the title follows the commit convention (it becomes the squash commit)
+//   - with review.independentVerdict: the body's verdict is for this head's code
 //   - the baseline exempts no more Playwright specs from screenshots than the base's
 //     (the test counts are verify --check's, against the merge base)
 //
@@ -15,13 +16,26 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASELINE_FILE as BASELINE, loadConfig } from './lib/config.mjs';
 import { git, repoRoot } from './lib/git.mjs';
-import { HEADING } from './lib/verdict.mjs';
+import { sectionProblem } from './lib/verdict.mjs';
 import { branchProblem, headerProblems, isProtected } from './lib/rules.mjs';
 
 const root = repoRoot(process.cwd()) ?? process.cwd();
 const config = loadConfig(root);
 const { PR_TITLE: title = '', PR_HEAD_REF: head = '', PR_BASE_REF: base = '' } = process.env;
 const problems = [];
+
+// On a pull_request event the checkout is a merge commit, so the head comes from the event.
+function prHead() {
+  if (process.env.PR_HEAD_SHA) return process.env.PR_HEAD_SHA;
+  try {
+    const sha = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request?.head?.sha;
+    if (sha) return sha;
+  } catch {
+    // Not on GitHub: the checkout is the head.
+  }
+  return 'HEAD';
+}
+const baseRef = (name) => (git(root, ['rev-parse', '--verify', '-q', `origin/${name}`]).ok ? `origin/${name}` : name);
 
 if (config.error) problems.push(config.error);
 
@@ -32,11 +46,10 @@ if (!isProtected(head, config)) {
     problems.push(`A ${config.branches.types.join(' or ')} branch targets ${config.branches.base}, not ${base}.`);
   }
   problems.push(...headerProblems(title, config).map((problem) => `Title: ${problem}`));
-  // Workflows written before 0.2 don't pass the body. That the verdict is for this head is
-  // the `pr` command's to hold: the body in the event is from before a push.
+  // Workflows written before 0.2 don't pass the body.
   if (config.review?.independentVerdict && process.env.PR_BODY !== undefined) {
-    const section = new RegExp(`^## ${HEADING}\\s+(\\*\\*PASS(?:\\+NOTES)?\\*\\* on [0-9a-f]{40}|Not applicable: this branch changes only docs)`, 'm');
-    if (!section.test(process.env.PR_BODY.replace(/\r/g, ''))) problems.push(`The body has no passing "## ${HEADING}" section. Open the PR with the \`pr\` script, which writes it.`);
+    const unproven = sectionProblem(root, config, process.env.PR_BODY, { head: prHead(), base: baseRef(base) });
+    if (unproven) problems.push(unproven);
   }
 }
 

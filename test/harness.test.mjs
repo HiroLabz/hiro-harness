@@ -112,7 +112,7 @@ test('install detects the stack, and a second run changes nothing it does not ow
 
   // The project's own config survives an upgrade.
   assert.deepEqual(readJson(cwd, 'harness.config.json').verify.steps, [{ name: 'check', run: 'node check.mjs' }]);
-  assert.deepEqual(readJson(cwd, 'package.json').scripts, { verify: 'hiro-harness verify', 'verify:changed': 'hiro-harness verify --changed', 'verify:staged': 'hiro-harness verify --staged', 'verify:fast': 'hiro-harness verify --fast', pr: 'hiro-harness pr', prepare: 'git config core.hooksPath .githooks || exit 0' });
+  assert.deepEqual(readJson(cwd, 'package.json').scripts, { verify: 'hiro-harness verify', 'verify:changed': 'hiro-harness verify --changed', 'verify:staged': 'hiro-harness verify --staged', 'verify:fast': 'hiro-harness verify --fast', pr: 'hiro-harness pr', promote: 'hiro-harness promote', prepare: 'git config core.hooksPath .githooks || exit 0' });
   assert.ok(!existsSync(join(cwd, '.harness')), 'no harness code is copied into the project');
 });
 
