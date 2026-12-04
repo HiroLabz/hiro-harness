@@ -8,6 +8,7 @@ const COMMANDS = {
   doctor: ['../src/doctor.mjs', 'doctor [--json]', 'check that the harness works in this checkout; every problem with its fix'],
   verify: ['../src/verify.mjs', 'verify [--changed [--base REF]|--staged|--fast] [--check] [--allow-drop "<reason>"]', 'the gate'],
   pr: ['../src/pr.mjs', 'pr --title "<type>(<scope>): <summary>" --body-file <file> [--draft] [--dry-run] | pr --update <number>', 'open or refresh the pull request, with its proof'],
+  promote: ['../src/promote.mjs', 'promote --from <branch> --to <branch> [--dry-run]', 'open the pull request that promotes one protected branch to the next'],
   'check-pr': ['../src/check-pr.mjs', 'check-pr', "CI's check of a pull request (PR_TITLE, PR_HEAD_REF, PR_BASE_REF)"],
   verdict: ['../src/verdict.mjs', 'verdict record --result PASS|PASS+NOTES|FAIL --report <file> | verdict show', "the independent verifier's verdict on this tree"],
   report: ['../src/report.mjs', 'report [--days 30]', 'what the hooks refused, with repeats worth a check'],

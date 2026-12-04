@@ -32,7 +32,8 @@ A red verify always goes back to step 4. Nothing leaves step 5 red.
 - One worktree per branch:
   `git worktree add ../<repo>-CU-86abc123 -b {{TYPE_EXAMPLE}}/CU-86abc123-add-login-form origin/{{BASE}}`
 - Never commit or push to a protected branch. Promotion from {{BASE}} onwards is the
-  release flow's, never part of an issue.
+  release flow's, never part of an issue. When a person asks for one, open it with
+  `hiro-harness promote --from <branch> --to <branch>`; they merge it.
 - A pull request is small, one logical change, squash-merged, and green before a person
   reviews it.
 

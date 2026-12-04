@@ -52,7 +52,7 @@ export function project({ dependencies = { next: '16.0.0' }, before, initArgs = 
   git(cwd, 'init', '-q', '-b', 'main');
   git(cwd, 'config', 'user.name', 'Test');
   git(cwd, 'config', 'user.email', 'test@example.com');
-  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies, devDependencies: { 'hiro-harness': '0.2.0' } });
+  writeJson(cwd, 'package.json', { name: 'demo', private: true, scripts: {}, dependencies, devDependencies: { 'hiro-harness': '0.3.0' } });
   before?.(cwd);
   addPackage(cwd);
   const installed = harness(cwd, 'init', initArgs);

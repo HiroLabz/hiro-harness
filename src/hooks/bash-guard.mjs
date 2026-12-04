@@ -108,7 +108,7 @@ function problemWith(words) {
   if (/(^|\/)gh$/.test(words[0])) {
     const rest = words.slice(1).filter((word, index, all) => !word.startsWith('-') && !/^(-R|--repo)$/.test(all[index - 1] ?? ''));
     if (rest[0] === 'pr' && rest[1] === 'create') {
-      return `Open the PR with \`${script(config, 'pr', '--title "<type>(<scope>): <summary>" --body-file <file>')}\`. It checks that a full verify passed the pushed tree and adds the verify output to the body. Fill the body in from .github/pull_request_template.md first.`;
+      return `Open the PR with \`${script(config, 'pr', '--title "<type>(<scope>): <summary>" --body-file <file>')}\`. It checks that a full verify passed the pushed tree and adds the verify output to the body. Fill the body in from .github/pull_request_template.md first. A promotion between protected branches uses \`${script(config, 'promote', '--from <branch> --to <branch>')}\`.`;
     }
     return null;
   }

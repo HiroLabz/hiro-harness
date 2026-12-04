@@ -109,7 +109,7 @@ replaced. New rules judge only the lines a branch adds, so old code doesn't fail
 expect the first full `verify` to report what the project doesn't yet prove (missing
 scripts, Playwright).
 
-Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.2.0`, then
+Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.3.0`, then
 `pnpm exec hiro-harness init` (`-w` on the add in a pnpm workspace).
 
 ## The installer
@@ -270,11 +270,17 @@ prints it.
 
 - The verdict holds for that exact tree. Only docs may change after it.
 - The bash guard lets only that subagent record one, and refuses it commits and pushes.
-- `pr` refuses without a pass and puts the report in the body. CI checks the section is there.
+- `pr` refuses without a pass and puts the report in the body. CI checks that the section is
+  visible, names a commit of the pull request with the head's code (only docs may differ), and
+  says "only docs" only when that is true.
 - On for new projects; in an older one set `"review": { "independentVerdict": true }`.
 
+After a push: a fresh verdict, then `pr --update <number>`. CI reads the new body because the
+workflow's `pull_request` types include `edited`. A workflow from before 0.3 needs that line
+added, or a re-run keeps reading the old body.
+
 The guard is a Claude Code hook, so a person or another tool can write the record by hand, and
-CI can't tell whether the verdict is for the newest push. Read the report.
+CI can't tell who wrote the section. Read the report.
 
 ## Python services (uv)
 
@@ -453,7 +459,8 @@ The full CLI (`hiro-harness --help`, `hiro-harness <command> --help`):
 | `hiro-harness verify [--changed [--base REF]\|--staged\|--fast] [--check]` | The gate. `--check` is what CI runs: it never writes the baseline |
 | `hiro-harness verify --allow-drop "<reason>"` | A person recording that this branch removes tests, and why. Agents are refused |
 | `hiro-harness pr …` | Check, then `gh pr create` (or `gh pr edit` with `--update`) with the Verification section |
-| `hiro-harness check-pr` | CI's check of a pull request (`PR_TITLE`, `PR_HEAD_REF`, `PR_BASE_REF`) |
+| `hiro-harness promote --from <branch> --to <branch> [--dry-run]` | Open the pull request that promotes one protected branch to the next, once CI's `gate` passed on it. It never merges |
+| `hiro-harness check-pr` | CI's check of a pull request (`PR_TITLE`, `PR_BODY`, `PR_HEAD_SHA`, `PR_HEAD_REF`, `PR_BASE_REF`) |
 | `hiro-harness report [--days 30]` | What the hooks refused in this checkout, repeats first |
 | `hiro-harness setup` | Switch the git hooks on. Older `prepare` scripts call it |
 | `hiro-harness hook <name>` | A Claude Code hook: `session-start`, `user-prompt`, `stop`, `bash-guard`, `edit-guard` |
@@ -731,7 +738,7 @@ temporary repositories they create.
 | `src/lib/changes.mjs`, `src/lib/glob.mjs` | What changed since the base, staged files, added lines; path globs |
 | `src/lib/comments.mjs`, `src/lib/coverage.mjs` | The comments rule and changed-line coverage |
 | `src/lib/detect.mjs`, `src/lib/prompt.mjs` | Stack, workspace, base branch and hook-manager detection; terminal questions |
-| `src/pr.mjs`, `src/check-pr.mjs` | The pull request command, and CI's check of one |
+| `src/pr.mjs`, `src/promote.mjs`, `src/check-pr.mjs` | The pull request commands, and CI's check of one |
 | `src/setup.mjs`, `src/lib/hooks-path.mjs` | Switch the git hooks on |
 | `src/hooks/stop-verify.mjs` | The session-start, user-prompt and Stop hooks |
 | `src/hooks/bash-guard.mjs`, `src/hooks/edit-guard.mjs` | The guards on shell commands and file edits |
