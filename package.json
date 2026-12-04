@@ -1,6 +1,6 @@
 {
   "name": "hiro-harness",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "description": "HiroLabz agent harness: one verify command, hooks the agent cannot skip, ClickUp task, branch and commit rules, for TypeScript, React Native, Dart and Flutter, PHP and Python projects.",

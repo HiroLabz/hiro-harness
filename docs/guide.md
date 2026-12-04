@@ -109,7 +109,7 @@ replaced. New rules judge only the lines a branch adds, so old code doesn't fail
 expect the first full `verify` to report what the project doesn't yet prove (missing
 scripts, Playwright).
 
-Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.2.0`, then
+Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.3.0`, then
 `pnpm exec hiro-harness init` (`-w` on the add in a pnpm workspace).
 
 ## The installer
