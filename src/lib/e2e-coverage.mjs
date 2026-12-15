@@ -173,23 +173,34 @@ function dotted(ts, node) {
   return null;
 }
 
+// Whether a name or a dotted name is read as a value where it stands: not the name a
+// declaration gives, an object key, an import or export, a label, a JSX attribute or tag, or
+// the callee of a call (calls are counted on their own).
+function readAsValue(ts, node) {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (ts.isShorthandPropertyAssignment(parent)) return parent.name === node;
+  if (ts.isCallExpression(parent) && parent.expression === node) return false;
+  for (const role of ['name', 'propertyName', 'label', 'tagName']) if (parent[role] === node) return false;
+  return !(ts.isImportClause(parent) || ts.isNamespaceImport(parent) || ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isQualifiedName(parent));
+}
+
 // The paths a spec reaches through route helpers: a call to a helper function
 // (`routes.items.detail(item.id)`), or a helper path constant read as a value
-// (`page.goto(routes.home)`). Imports, declarations, object keys, strings, comments,
-// regexes and JSX text never count.
+// (`page.goto(routes.home)`). Imports, declarations, object keys, types, strings,
+// comments, regexes and JSX text never count.
 export function helperPaths(ts, source, helpers, fileName = 'spec.tsx') {
   const paths = new Set();
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, /\.[cm]?[jt]sx$/.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const visit = (node) => {
+    // A type never opens a page: `typeof login`, an interface member, a type argument.
+    if (ts.isTypeNode(node)) return;
     if (ts.isCallExpression(node)) {
       const name = dotted(ts, node.expression);
       if (name && helpers[name]?.call) paths.add(helpers[name].path);
     } else if ((ts.isPropertyAccessExpression(node) || ts.isIdentifier(node)) && !ts.isPropertyAccessExpression(node.parent)) {
       const name = dotted(ts, node);
-      const read = node.parent && !(ts.isCallExpression(node.parent) && node.parent.expression === node) && !ts.isImportSpecifier(node.parent) && !ts.isImportClause(node.parent) && !ts.isNamespaceImport(node.parent) &&
-        !(ts.isVariableDeclaration(node.parent) && node.parent.name === node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
-        !(ts.isBindingElement(node.parent)) && !(ts.isParameter(node.parent) && node.parent.name === node);
-      if (name && read && helpers[name] && !helpers[name].call) paths.add(helpers[name].path);
+      if (name && helpers[name] && !helpers[name].call && readAsValue(ts, node)) paths.add(helpers[name].path);
     }
     ts.forEachChild(node, visit);
   };

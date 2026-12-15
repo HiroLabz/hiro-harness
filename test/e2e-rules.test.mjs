@@ -84,6 +84,30 @@ test('a route helper counts where spec code calls it, and nowhere else', () => {
   assert.deepEqual(helperPaths(ts, 'routes.list;\nconst list = routes.list.name;', helpers, 'e2e/y.spec.ts'), []);
 });
 
+test('a path constant counts only where a spec reads it as a value', () => {
+  const helpers = { login: { path: '/login', call: false }, HOME: { path: '/home', call: false }, SHOP: { path: '/shop', call: false } };
+  const declared = [
+    'async function login(page) {}',
+    'class Page { login = 1; HOME() {} }',
+    'const o = { login() {}, get HOME() { return 1; } };',
+    'interface P { login: string; HOME(): void }',
+    'type T = { login: number };',
+    'enum E { login, HOME }',
+    'type Q = typeof login;',
+    'const el = <Form login="x" HOME />;',
+    'login: for (;;) { break login; }',
+    'export { login, HOME as home };',
+    'const { login: renamed, HOME: other = 1 } = x;',
+  ].join('\n');
+  assert.deepEqual(helperPaths(ts, declared, helpers, 'e2e/x.spec.tsx'), []);
+  const read = [
+    'await page.goto(login);',
+    'const where = { HOME };',
+    'const { a = SHOP } = x;',
+  ].join('\n');
+  assert.deepEqual(helperPaths(ts, read, helpers, 'e2e/y.spec.tsx').sort(), ['/home', '/login', '/shop']);
+});
+
 test('a page a spec opens through a route helper counts as visited', () => {
   const cwd = project();
   mkdirSync(join(cwd, 'app/items/[id]'), { recursive: true });
