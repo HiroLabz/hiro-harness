@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { helperPaths, mentionedPaths, pageRoute, routePattern } from '../src/lib/e2e-coverage.mjs';
+import { codeOnly, helperPaths, mentionedPaths, pageRoute, routePattern } from '../src/lib/e2e-coverage.mjs';
 import { commitAll, git, harness, hook, project, readJson, writeJson } from './support.mjs';
 
 const SHOT = "await page.screenshot({ path: 'test-results/screenshots/CU-86abc123/x.png' });";
@@ -59,6 +59,22 @@ test('specs mention paths through the app\'s route helpers', () => {
   assert.deepEqual(helperPaths(source, helpers).sort(), ['/', '/items/~']);
 });
 
+test('only code counts as a helper call: not comments, strings, titles or regexes', () => {
+  const helpers = { 'routes.a': '/a', 'routes.b': '/b', 'routes.c': '/c', 'routes.d': '/d', 'routes.e': '/e', 'routes.f': '/f', 'routes.g': '/g' };
+  const source = [
+    "test('opens routes.a() for a user', async ({ page }) => {",
+    '  const note = `see routes.b() here`;',
+    "  const glob = 'src/*'; await page.goto(routes.c()); const end = '*/x';",
+    '  await request.get(`${API}//health`); await page.goto(routes.d());',
+    '  const pattern = /routes\\.e\\(\\)\\/\\//; expect(1 / 2).toBe(0.5);',
+    '  await page.goto(`${routes.f()}?tab=x`);',
+    '  await page.goto(routes?.g());',
+    '});',
+  ].join('\n');
+  assert.deepEqual(helperPaths(source, helpers).sort(), ['/c', '/d', '/f', '/g']);
+  assert.equal(codeOnly('a(`x${b(`y${c}z`)}w`) // d').trimEnd(), 'a(  ${b(  ${c}  )}  )');
+});
+
 test('a page a spec opens through a route helper counts as visited', () => {
   const cwd = project();
   mkdirSync(join(cwd, 'app/items/[id]'), { recursive: true });
@@ -105,6 +121,8 @@ test('a page a spec opens through a route helper counts as visited', () => {
   assert.doesNotMatch(bad, /could not be read: Node\.js v/);
 
   withE2e(cwd, { routeHelpers: 'src/lib/routes.ts' });
+  assert.match(harness(cwd, 'verify').stderr, /e2e\.routeHelpers is a list of module paths/);
+  withE2e(cwd, { routeHelpers: { routes: 'src/lib/routes.ts' } });
   assert.match(harness(cwd, 'verify').stderr, /e2e\.routeHelpers is a list of module paths/);
 });
 

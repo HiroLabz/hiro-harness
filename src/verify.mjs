@@ -32,7 +32,7 @@ import { uncoveredChangedLines } from './lib/coverage.mjs';
 import { changedBetween, fingerprint, git, recordPass, repoRoot } from './lib/git.mjs';
 import { matchesAny } from './lib/glob.mjs';
 import { isTestFile, scanTests, scanTestsAt, unexplainedSkips } from './lib/tests-scan.mjs';
-import { appChangesWithoutSpec, E2E_WAIVER, routeCoverage } from './lib/e2e-coverage.mjs';
+import { appChangesWithoutSpec, E2E_WAIVER, routeCoverage, usesRouteHelpers } from './lib/e2e-coverage.mjs';
 
 const args = process.argv.slice(2);
 function option(name) {
@@ -213,7 +213,7 @@ if (config.e2e.pageRoutes || config.e2e.apiRoutesCommand) {
       `${missing.map((route) => `  ${route}`).join('\n')}\n\n` +
         'No e2e spec visits these routes. Add or extend a spec under e2e/ that uses each one the way a user ' +
         "or a client does: page.goto('/route') for a page, request.get(`${API_URL}/path`) for the API. " +
-        (config.e2e.routeHelpers?.length ? 'A call to a route helper from e2e.routeHelpers (page.goto(routes.x())) counts too. ' : '') +
+        (usesRouteHelpers(config) ? 'A call to a route helper from e2e.routeHelpers (page.goto(routes.x())) counts too. ' : '') +
         'A dynamic segment matches any value. The e2e-tests skill says how.',
     );
   }

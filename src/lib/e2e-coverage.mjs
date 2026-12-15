@@ -151,19 +151,95 @@ function importFailure(result) {
   return lines.filter((line) => !/^Node\.js v/.test(line)).slice(-2).join(' ') || 'no output';
 }
 
-// Spec source without its comments, so a helper named only in a comment is not a visit.
-function withoutComments(source) {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+// Spec source with only its code left: comments, the text of strings and regular expressions
+// become spaces, and the `${…}` code inside a template stays. A helper named in a comment,
+// a test title or any other string is not a visit.
+export function codeOnly(source) {
+  let out = '';
+  let i = 0;
+  const templates = []; // brace depth of each `${` we are inside, innermost last
+  let depth = 0;
+  let last = ''; // the last significant code character, to tell a regex from a division
+  const blank = (text) => text.replace(/[^\n]/g, ' ');
+  const quoted = (quote, from) => {
+    let j = from + 1;
+    while (j < source.length && source[j] !== quote && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
+    return Math.min(j + 1, source.length);
+  };
+  // From inside a template's text, to the end of the template or the start of a `${`.
+  const templateText = (from) => {
+    let j = from;
+    while (j < source.length && source[j] !== '`' && !(source[j] === '$' && source[j + 1] === '{')) j += source[j] === '\\' ? 2 : 1;
+    if (j >= source.length) return { end: source.length, opens: false };
+    return source[j] === '`' ? { end: j + 1, opens: false } : { end: j + 2, opens: true };
+  };
+  const enterTemplate = (from) => {
+    const { end, opens } = templateText(from);
+    out += blank(source.slice(i, end));
+    if (opens) {
+      templates.push(depth);
+      out = out.slice(0, -2) + '${';
+    }
+    i = end;
+    last = opens ? '{' : '`';
+  };
+  while (i < source.length) {
+    const char = source[i];
+    const next = source[i + 1];
+    if (char === '/' && next === '/') {
+      const end = source.indexOf('\n', i);
+      const stop = end < 0 ? source.length : end;
+      out += blank(source.slice(i, stop));
+      i = stop;
+    } else if (char === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const stop = end < 0 ? source.length : end + 2;
+      out += blank(source.slice(i, stop));
+      i = stop;
+    } else if (char === '/' && (last === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(last))) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < source.length && source[j] !== '\n' && (inClass || source[j] !== '/')) {
+        if (source[j] === '\\') j += 1;
+        else if (source[j] === '[') inClass = true;
+        else if (source[j] === ']') inClass = false;
+        j += 1;
+      }
+      const stop = Math.min(j + 1, source.length);
+      out += blank(source.slice(i, stop));
+      i = stop;
+      last = '/';
+    } else if (char === "'" || char === '"') {
+      const stop = quoted(char, i);
+      out += blank(source.slice(i, stop));
+      i = stop;
+      last = char;
+    } else if (char === '`') {
+      enterTemplate(i + 1);
+    } else if (char === '}' && templates.length > 0 && depth === templates[templates.length - 1]) {
+      templates.pop();
+      out += '}';
+      i += 1;
+      enterTemplate(i);
+    } else {
+      if (char === '{') depth += 1;
+      else if (char === '}') depth -= 1;
+      if (!/\s/.test(char)) last = char;
+      out += char;
+      i += 1;
+    }
+  }
+  return out;
 }
 
 // The paths a piece of spec source reaches through route helpers: a call
 // `routes.items.detail(...)`, or a path constant `routes.home` used as a value.
 export function helperPaths(source, helpers) {
   const paths = new Set();
-  const code = withoutComments(source);
+  const code = codeOnly(source).replace(/\?\./g, '.');
   for (const [name, path] of Object.entries(helpers)) {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`(?<![\\w$.'"\`])${escaped}(?![\\w$.'"\`])`).test(code)) paths.add(path);
+    if (new RegExp(`(?<![\\w$.])${escaped}(?![\\w$.])`).test(code)) paths.add(path);
   }
   return [...paths];
 }
@@ -185,6 +261,13 @@ export function uncovered(routes, kind, paths) {
     .map((route) => `${kind} ${route}`);
 }
 
+// Whether e2e.routeHelpers is set to something other than nothing or an empty list. A
+// value that is not a list is set, so that reading it fails and says what it should be.
+export function usesRouteHelpers(config) {
+  const value = config.e2e.routeHelpers;
+  return value != null && !(Array.isArray(value) && value.length === 0);
+}
+
 // Every route the project has, labelled, or an error from the API command.
 export function routeCoverage(root, config) {
   const sources = specSources(root, config);
@@ -192,7 +275,7 @@ export function routeCoverage(root, config) {
   const missing = [];
   const counted = { page: 0, api: 0 };
   let error = null;
-  if (config.e2e.routeHelpers?.length) {
+  if (usesRouteHelpers(config)) {
     const read = routeHelpers(root, config.e2e.routeHelpers);
     if (read.error) return { missing, counted, error: read.error, helpersError: true };
     paths.push(...sources.flatMap((source) => helperPaths(source, read.helpers)));
