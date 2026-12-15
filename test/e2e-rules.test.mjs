@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { mentionedPaths, pageRoute, routePattern } from '../src/lib/e2e-coverage.mjs';
+import { helperPaths, mentionedPaths, pageRoute, routePattern } from '../src/lib/e2e-coverage.mjs';
 import { commitAll, git, harness, hook, project, readJson, writeJson } from './support.mjs';
 
 const SHOT = "await page.screenshot({ path: 'test-results/screenshots/CU-86abc123/x.png' });";
@@ -44,6 +44,55 @@ test('specs mention paths in strings and templates', () => {
   assert.ok(routePattern('/docs/[...slug]').test('/docs/a/b'));
   assert.ok(routePattern('/shop/[[...slug]]').test('/shop'));
   assert.ok(routePattern('/').test('/'));
+});
+
+test('specs mention paths through the app\'s route helpers', () => {
+  const helpers = { 'routes.items.list': '/items', 'routes.items.detail': '/items/~', 'routes.home': '/' };
+  const source = [
+    'await page.goto(routes.items.detail(item.id));',
+    'await page.goto(routes.home);',
+    'const label = myroutes.items.list();',
+    'const unused = routes.items.listing();',
+  ].join('\n');
+  assert.deepEqual(helperPaths(source, helpers).sort(), ['/', '/items/~']);
+});
+
+test('a page a spec opens through a route helper counts as visited', () => {
+  const cwd = project();
+  mkdirSync(join(cwd, 'app/items/[id]'), { recursive: true });
+  mkdirSync(join(cwd, 'app/about'), { recursive: true });
+  mkdirSync(join(cwd, 'src/lib'), { recursive: true });
+  writeFileSync(join(cwd, 'app/items/[id]/page.tsx'), 'export default function Item() { return null; }\n');
+  writeFileSync(join(cwd, 'app/about/page.tsx'), 'export default function About() { return null; }\n');
+  writeFileSync(join(cwd, 'app/page.tsx'), 'export default function Home() { return null; }\n');
+  writeFileSync(
+    join(cwd, 'src/lib/routes.ts'),
+    [
+      'export type Id = string | number;',
+      'const at = (path: string, query?: Record<string, string>): string => (query ? `${path}?${new URLSearchParams(query)}` : path);',
+      'export const routes = {',
+      '  home: "/",',
+      '  items: { detail: (id: Id, query?: Record<string, string>): string => at(`/items/${encodeURIComponent(String(id))}`, query) },',
+      '  about: (): string => "/about",',
+      '  broken: (): string => { throw new Error("needs a real id"); },',
+      '};',
+      '',
+    ].join('\n'),
+  );
+  withE2e(cwd, { pageRoutes: true, routeHelpers: ['src/lib/routes.ts'] });
+  spec(cwd, 'item.spec.ts', `test('item', async ({ page }) => { await page.goto(routes.items.detail(item.id, { tab: 'notes' })); await page.goto(routes.home); ${SHOT} });\n`);
+
+  const missing = harness(cwd, 'verify');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /e2e routes: FAILED\n {2}page \/about\n\n/);
+
+  spec(cwd, 'about.spec.ts', `test('about', async ({ page }) => { await page.goto(routes.about()); ${SHOT} });\n`);
+  const covered = harness(cwd, 'verify');
+  assert.equal(covered.status, 0, covered.stderr);
+  assert.match(covered.stdout, /e2e routes: PASSED \(3 pages, 0 API paths/);
+
+  withE2e(cwd, { routeHelpers: ['src/lib/missing.ts'] });
+  assert.match(harness(cwd, 'verify').stderr, /e2e routes: FAILED\nThe route helpers in src\/lib\/missing\.ts could not be read/);
 });
 
 test('a spec with a screenshot runs axe, or records why not', () => {

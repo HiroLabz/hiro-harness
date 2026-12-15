@@ -201,7 +201,7 @@ let routesExempt = routesBefore;
 if (config.e2e.pageRoutes || config.e2e.apiRoutesCommand) {
   const coverage = routeCoverage(root, config);
   if (coverage.error) {
-    fail('e2e routes', `${coverage.error}\n\nThe API's routes come from e2e.apiRoutesCommand in ${CONFIG_FILE}. Fix the app so it imports, or the command.`);
+    fail('e2e routes', `${coverage.error}\n\nThe API's routes come from e2e.apiRoutesCommand and the route helpers from the modules in e2e.routeHelpers, in ${CONFIG_FILE}. Fix the app so it imports, or the setting.`);
   }
   routesExempt = routesBefore.filter((route) => coverage.missing.includes(route));
   const missing = coverage.missing.filter((route) => !routesExempt.includes(route));
@@ -210,7 +210,7 @@ if (config.e2e.pageRoutes || config.e2e.apiRoutesCommand) {
       'e2e routes',
       `${missing.map((route) => `  ${route}`).join('\n')}\n\n` +
         'No e2e spec visits these routes. Add or extend a spec under e2e/ that uses each one the way a user ' +
-        "or a client does: page.goto('/route') for a page, request.get(`${API_URL}/path`) for the API. " +
+        "or a client does: page.goto('/route') or page.goto(routes.x()) with a helper from e2e.routeHelpers for a page, request.get(`${API_URL}/path`) for the API. " +
         'A dynamic segment matches any value. The e2e-tests skill says how.',
     );
   }

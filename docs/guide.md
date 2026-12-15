@@ -380,8 +380,14 @@ these on for the `nextjs` and `react-vite` presets:
 
 Routes are matched from the strings in the specs: a literal path, or a template such as
 `` `${API_URL}/items/${id}` ``, where `${…}` stands for any value. A dynamic segment (`[id]`,
-`{item_id}`, `[...slug]`) matches any value. A route the spec builds some other way doesn't
-count, so specs write paths out.
+`{item_id}`, `[...slug]`) matches any value.
+
+An app that builds its URLs with route helpers names their modules in `e2e.routeHelpers`
+(`["src/lib/routes.ts"]`). Verify imports each module with Node (22.18 or later reads
+TypeScript), calls every exported function with a placeholder for each argument, and counts
+a spec that calls one (`page.goto(routes.items.detail(item.id))`) as visiting the path it
+returns. A helper reached through another name (`const r = routes.items`) is not followed.
+A route the spec builds any other way doesn't count.
 
 The `e2e-tests` skill is how the agent meets the rules: the layout (`e2e/fixtures.ts`,
 `e2e/tests/<area>/<feature>.spec.ts`), role locators and web-first assertions, data made
@@ -550,6 +556,7 @@ keeps the pass.
 | `e2e.requireAxe`, `e2e.axePattern` | Every spec that captures a screenshot runs an axe check, and what counts as one |
 | `e2e.pageRoutes` | Every Next.js App Router page route is opened by a spec |
 | `e2e.apiRoutesCommand` | A command printing the API's OpenAPI document; every path in it is called by a spec |
+| `e2e.routeHelpers` | Modules exporting the app's route helpers; a spec that opens a page through one counts as visiting it |
 | `e2e.requireSpecUpdate`, `e2e.appPaths` | A branch that changes these files changes a spec too, unless a person waives it |
 | `tests.filePattern` | Which files the ratchet and the skip check read |
 | `verify.steps` | The project's checks. Each is a `name` and a `run` command, and optionally: `tier: "full"` (CI and full runs only; the old `"fast": false` means the same), `paths` (globs: the step runs in the changed tier only when a changed file matches), `changed` and `staged` (cheaper commands for those tiers, with `{files}`) |

@@ -3,10 +3,13 @@
 //   - every Next.js page route and every API path is visited by at least one spec
 //   - a branch that changes app code changes a spec too, unless a person waived it
 // Routes are matched against the strings in the specs: `page.goto('/items')`,
-// `request.get(\`${API_URL}/items/${id}\`)`. A dynamic segment matches any value.
+// `request.get(\`${API_URL}/items/${id}\`)`, and against the app's own route helpers
+// (`page.goto(routes.items.detail(id))`) when e2e.routeHelpers names their modules. A dynamic
+// segment matches any value.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { git } from './git.mjs';
 import { matchesAny } from './glob.mjs';
 import { isBrowserSpec, isTestFile, isVendored } from './tests-scan.mjs';
@@ -86,6 +89,64 @@ export function mentionedPaths(source) {
   return [...paths];
 }
 
+// Reads the route helpers each module in e2e.routeHelpers exports: every exported function,
+// at any depth of an exported object, is called with a placeholder for each argument, and
+// every exported string that is a path is taken as it is. Node imports a TypeScript module
+// itself (22.18 or later). → { 'routes.items.detail': '/items/~', ... } or { error }.
+const READ_HELPERS = `
+const [file] = process.argv.slice(1);
+const found = {};
+function walk(value, name, depth) {
+  if (depth > 6) return;
+  if (typeof value === 'function') {
+    try {
+      const path = value('~', '~', '~', '~');
+      if (typeof path === 'string') found[name] = path;
+    } catch {}
+  } else if (typeof value === 'string') {
+    found[name] = value;
+  } else if (value && typeof value === 'object') {
+    for (const [key, inner] of Object.entries(value)) walk(inner, name + '.' + key, depth + 1);
+  }
+}
+const module = await import(file);
+for (const [key, value] of Object.entries(module)) walk(value, key, 0);
+console.log(JSON.stringify(found));
+`;
+
+export function routeHelpers(root, modules) {
+  const helpers = {};
+  for (const module of modules) {
+    const file = join(root, module);
+    const result = existsSync(file)
+      ? spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', READ_HELPERS, pathToFileURL(file).href], { cwd: root, encoding: 'utf8', timeout: 60_000 })
+      : { status: 1, stderr: 'no such file' };
+    let found = null;
+    try {
+      if (result.status === 0) found = JSON.parse(result.stdout.trim().split('\n').pop());
+    } catch {
+      found = null;
+    }
+    if (!found) return { error: `The route helpers in ${module} could not be read: ${(result.stderr || result.stdout || '').trim().split('\n').slice(-2).join(' ')}` };
+    for (const [name, path] of Object.entries(found)) {
+      const text = path.replace(/%7E/gi, '~').replace(/^[a-z]+:\/\/[^/]+/i, '').split(/[?#\s]/)[0];
+      if (text.startsWith('/')) helpers[name] = text;
+    }
+  }
+  return { helpers };
+}
+
+// The paths a piece of spec source reaches through route helpers: a call
+// `routes.items.detail(...)`, or a path constant `routes.home` used as a value.
+export function helperPaths(source, helpers) {
+  const paths = new Set();
+  for (const [name, path] of Object.entries(helpers)) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?<![\\w$.])${escaped}(?![\\w$.])`).test(source)) paths.add(path);
+  }
+  return [...paths];
+}
+
 export function specSources(root, config) {
   return trackedFiles(root)
     .filter((file) => isBrowserSpec(file, config) || /(^|\/)e2e\/.*\.[cm]?[jt]s$/.test(file))
@@ -105,10 +166,16 @@ export function uncovered(routes, kind, paths) {
 
 // Every route the project has, labelled, or an error from the API command.
 export function routeCoverage(root, config) {
-  const paths = specSources(root, config).flatMap(mentionedPaths);
+  const sources = specSources(root, config);
+  const paths = sources.flatMap(mentionedPaths);
   const missing = [];
   const counted = { page: 0, api: 0 };
   let error = null;
+  if (config.e2e.routeHelpers?.length) {
+    const read = routeHelpers(root, config.e2e.routeHelpers);
+    if (read.error) return { missing, counted, error: read.error };
+    paths.push(...sources.flatMap((source) => helperPaths(source, read.helpers)));
+  }
   if (config.e2e.pageRoutes) {
     const routes = pageRoutes(root);
     counted.page = routes.length;
