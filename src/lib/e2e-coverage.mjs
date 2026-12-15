@@ -8,6 +8,7 @@
 // segment matches any value.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git } from './git.mjs';
@@ -101,10 +102,10 @@ function walk(value, name, depth) {
   if (typeof value === 'function') {
     try {
       const path = value('~', '~', '~', '~');
-      if (typeof path === 'string') found[name] = path;
+      if (typeof path === 'string') found[name] = { path, call: true };
     } catch {}
   } else if (typeof value === 'string') {
-    found[name] = value;
+    found[name] = { path: value, call: false };
   } else if (value && typeof value === 'object') {
     for (const [key, inner] of Object.entries(value)) walk(inner, name + '.' + key, depth + 1);
   }
@@ -135,9 +136,9 @@ export function routeHelpers(root, modules) {
       found = null;
     }
     if (!found) return { error: `The route helpers in ${module} could not be read: ${importFailure(result)}` };
-    for (const [name, path] of Object.entries(found)) {
+    for (const [name, { path, call }] of Object.entries(found)) {
       const text = path.replace(/%7E/gi, '~').replace(/^[a-z]+:\/\/[^/]+/i, '').split(/[?#\s]/)[0];
-      if (text.startsWith('/')) helpers[name] = text;
+      if (text.startsWith('/')) helpers[name] = { path: text, call };
     }
   }
   return { helpers };
@@ -151,96 +152,48 @@ function importFailure(result) {
   return lines.filter((line) => !/^Node\.js v/.test(line)).slice(-2).join(' ') || 'no output';
 }
 
-// Spec source with only its code left: comments, the text of strings and regular expressions
-// become spaces, and the `${…}` code inside a template stays. A helper named in a comment,
-// a test title or any other string is not a visit.
-export function codeOnly(source) {
-  let out = '';
-  let i = 0;
-  const templates = []; // brace depth of each `${` we are inside, innermost last
-  let depth = 0;
-  let last = ''; // the last significant code character, to tell a regex from a division
-  const blank = (text) => text.replace(/[^\n]/g, ' ');
-  const quoted = (quote, from) => {
-    let j = from + 1;
-    while (j < source.length && source[j] !== quote && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
-    return Math.min(j + 1, source.length);
-  };
-  // From inside a template's text, to the end of the template or the start of a `${`.
-  const templateText = (from) => {
-    let j = from;
-    while (j < source.length && source[j] !== '`' && !(source[j] === '$' && source[j + 1] === '{')) j += source[j] === '\\' ? 2 : 1;
-    if (j >= source.length) return { end: source.length, opens: false };
-    return source[j] === '`' ? { end: j + 1, opens: false } : { end: j + 2, opens: true };
-  };
-  const enterTemplate = (from) => {
-    const { end, opens } = templateText(from);
-    out += blank(source.slice(i, end));
-    if (opens) {
-      templates.push(depth);
-      out = out.slice(0, -2) + '${';
-    }
-    i = end;
-    last = opens ? '{' : '`';
-  };
-  while (i < source.length) {
-    const char = source[i];
-    const next = source[i + 1];
-    if (char === '/' && next === '/') {
-      const end = source.indexOf('\n', i);
-      const stop = end < 0 ? source.length : end;
-      out += blank(source.slice(i, stop));
-      i = stop;
-    } else if (char === '/' && next === '*') {
-      const end = source.indexOf('*/', i + 2);
-      const stop = end < 0 ? source.length : end + 2;
-      out += blank(source.slice(i, stop));
-      i = stop;
-    } else if (char === '/' && (last === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(last))) {
-      let j = i + 1;
-      let inClass = false;
-      while (j < source.length && source[j] !== '\n' && (inClass || source[j] !== '/')) {
-        if (source[j] === '\\') j += 1;
-        else if (source[j] === '[') inClass = true;
-        else if (source[j] === ']') inClass = false;
-        j += 1;
-      }
-      const stop = Math.min(j + 1, source.length);
-      out += blank(source.slice(i, stop));
-      i = stop;
-      last = '/';
-    } else if (char === "'" || char === '"') {
-      const stop = quoted(char, i);
-      out += blank(source.slice(i, stop));
-      i = stop;
-      last = char;
-    } else if (char === '`') {
-      enterTemplate(i + 1);
-    } else if (char === '}' && templates.length > 0 && depth === templates[templates.length - 1]) {
-      templates.pop();
-      out += '}';
-      i += 1;
-      enterTemplate(i);
-    } else {
-      if (char === '{') depth += 1;
-      else if (char === '}') depth -= 1;
-      if (!/\s/.test(char)) last = char;
-      out += char;
-      i += 1;
-    }
+// The project's own TypeScript compiler, which reads the specs: only its syntax tree can tell
+// a call in code from the same words in a string, a comment, a regex or JSX text.
+export function projectTypescript(root) {
+  try {
+    return { ts: createRequire(join(root, 'package.json'))('typescript') };
+  } catch {
+    return { error: 'e2e.routeHelpers reads the specs with the project\'s own `typescript` package, and it is not installed. Add it as a dev dependency.' };
   }
-  return out;
 }
 
-// The paths a piece of spec source reaches through route helpers: a call
-// `routes.items.detail(...)`, or a path constant `routes.home` used as a value.
-export function helperPaths(source, helpers) {
-  const paths = new Set();
-  const code = codeOnly(source).replace(/\?\./g, '.');
-  for (const [name, path] of Object.entries(helpers)) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`(?<![\\w$.])${escaped}(?![\\w$.])`).test(code)) paths.add(path);
+// `routes.items.detail` for `routes.items.detail` or `routes?.items.detail`, else null.
+function dotted(ts, node) {
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node)) {
+    const left = dotted(ts, node.expression);
+    return left === null ? null : `${left}.${node.name.text}`;
   }
+  if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return dotted(ts, node.expression);
+  return null;
+}
+
+// The paths a spec reaches through route helpers: a call to a helper function
+// (`routes.items.detail(item.id)`), or a helper path constant read as a value
+// (`page.goto(routes.home)`). Imports, declarations, object keys, strings, comments,
+// regexes and JSX text never count.
+export function helperPaths(ts, source, helpers, fileName = 'spec.tsx') {
+  const paths = new Set();
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, /\.[cm]?[jt]sx$/.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const visit = (node) => {
+    if (ts.isCallExpression(node)) {
+      const name = dotted(ts, node.expression);
+      if (name && helpers[name]?.call) paths.add(helpers[name].path);
+    } else if ((ts.isPropertyAccessExpression(node) || ts.isIdentifier(node)) && !ts.isPropertyAccessExpression(node.parent)) {
+      const name = dotted(ts, node);
+      const read = node.parent && !(ts.isCallExpression(node.parent) && node.parent.expression === node) && !ts.isImportSpecifier(node.parent) && !ts.isImportClause(node.parent) && !ts.isNamespaceImport(node.parent) &&
+        !(ts.isVariableDeclaration(node.parent) && node.parent.name === node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
+        !(ts.isBindingElement(node.parent)) && !(ts.isParameter(node.parent) && node.parent.name === node);
+      if (name && read && helpers[name] && !helpers[name].call) paths.add(helpers[name].path);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
   return [...paths];
 }
 
@@ -248,7 +201,7 @@ export function specSources(root, config) {
   return trackedFiles(root)
     .filter((file) => isBrowserSpec(file, config) || /(^|\/)e2e\/.*\.[cm]?[jt]s$/.test(file))
     .filter((file) => existsSync(join(root, file)))
-    .map((file) => readFileSync(join(root, file), 'utf8'));
+    .map((file) => ({ file, source: readFileSync(join(root, file), 'utf8') }));
 }
 
 // The routes no spec visits. `kind` labels them: `page /items/[id]`, `api /items/{item_id}`.
@@ -271,14 +224,16 @@ export function usesRouteHelpers(config) {
 // Every route the project has, labelled, or an error from the API command.
 export function routeCoverage(root, config) {
   const sources = specSources(root, config);
-  const paths = sources.flatMap(mentionedPaths);
+  const paths = sources.flatMap(({ source }) => mentionedPaths(source));
   const missing = [];
   const counted = { page: 0, api: 0 };
   let error = null;
   if (usesRouteHelpers(config)) {
     const read = routeHelpers(root, config.e2e.routeHelpers);
     if (read.error) return { missing, counted, error: read.error, helpersError: true };
-    paths.push(...sources.flatMap((source) => helperPaths(source, read.helpers)));
+    const { ts, error: missingTypescript } = projectTypescript(root);
+    if (missingTypescript) return { missing, counted, error: missingTypescript, helpersError: true };
+    paths.push(...sources.flatMap(({ file, source }) => helperPaths(ts, source, read.helpers, file)));
   }
   if (config.e2e.pageRoutes) {
     const routes = pageRoutes(root);

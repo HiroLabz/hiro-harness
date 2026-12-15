@@ -384,10 +384,14 @@ Routes are matched from the strings in the specs: a literal path, or a template 
 
 An app that builds its URLs with route helpers names their modules in `e2e.routeHelpers`
 (`["src/lib/routes.ts"]`). Verify imports each module with Node (22.18 or later reads
-TypeScript), calls every exported function with a placeholder for each argument, and counts
-a spec that calls one (`page.goto(routes.items.detail(item.id))`) as visiting the path it
-returns. A helper reached through another name (`const r = routes.items`) is not followed.
-A route the spec builds any other way doesn't count.
+TypeScript; a `.js` or `.mjs` module works on any supported Node), calls every exported
+function with a placeholder for each argument, and reads every exported path constant. It
+then parses each spec with the project's own `typescript` package and counts a spec that
+calls a helper in code (`page.goto(routes.items.detail(item.id))`) or reads a path
+constant as a value (`page.goto(routes.home)`) as visiting that path. A helper named only in
+an import, a comment, a string, a regular expression or JSX text, or referenced without being
+called, does not count, and one reached through another name (`const r = routes.items`) is
+not followed. A route the spec builds any other way doesn't count.
 
 The `e2e-tests` skill is how the agent meets the rules: the layout (`e2e/fixtures.ts`,
 `e2e/tests/<area>/<feature>.spec.ts`), role locators and web-first assertions, data made

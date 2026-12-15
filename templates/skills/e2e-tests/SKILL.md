@@ -26,8 +26,9 @@ unfilled prompts, fill them in from the code as you go.
 - Routes are matched from string literals in specs: `page.goto('/items')`,
   ``request.get(`${API_URL}/items/${id}`)``. A dynamic segment (`[id]`, `{item_id}`) matches
   any value. When `e2e.routeHelpers` names the app's route module, a call to one of its
-  helpers in code (`page.goto(routes.items.detail(item.id))`) counts too; a helper named only
-  in a comment, a test title or another string does not. A route built any other way doesn't
+  helpers in code (`page.goto(routes.items.detail(item.id))`) counts too; a helper that is
+  only imported, referenced without a call, or named in a comment, a test title or another
+  string does not. A route built any other way doesn't
   count, so write the path out or call the helper.
 - Only a person can waive the spec rule for a branch, with an `E2E-Not-Needed: <reason>`
   trailer on a commit. Never add it yourself.
