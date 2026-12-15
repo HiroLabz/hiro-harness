@@ -53,6 +53,8 @@ test('specs mention paths through the app\'s route helpers', () => {
     'await page.goto(routes.home);',
     'const label = myroutes.items.list();',
     'const unused = routes.items.listing();',
+    '// routes.items.list() is only named in a comment',
+    "const quoted = 'routes.items.list';",
   ].join('\n');
   assert.deepEqual(helperPaths(source, helpers).sort(), ['/', '/items/~']);
 });
@@ -91,8 +93,19 @@ test('a page a spec opens through a route helper counts as visited', () => {
   assert.equal(covered.status, 0, covered.stderr);
   assert.match(covered.stdout, /e2e routes: PASSED \(3 pages, 0 API paths/);
 
+  assert.match(missing.stderr, /A call to a route helper from e2e\.routeHelpers/);
+
   withE2e(cwd, { routeHelpers: ['src/lib/missing.ts'] });
-  assert.match(harness(cwd, 'verify').stderr, /e2e routes: FAILED\nThe route helpers in src\/lib\/missing\.ts could not be read/);
+  assert.match(harness(cwd, 'verify').stderr, /e2e routes: FAILED\nThe route helpers in src\/lib\/missing\.ts could not be read[\s\S]*e2e\.routeHelpers in harness\.config\.json/);
+
+  writeFileSync(join(cwd, 'src/lib/bad.ts'), 'export const routes = { a: () => "/a" ;\n');
+  withE2e(cwd, { routeHelpers: ['src/lib/bad.ts'] });
+  const bad = harness(cwd, 'verify').stderr;
+  assert.match(bad, /src\/lib\/bad\.ts could not be read: SyntaxError/);
+  assert.doesNotMatch(bad, /could not be read: Node\.js v/);
+
+  withE2e(cwd, { routeHelpers: 'src/lib/routes.ts' });
+  assert.match(harness(cwd, 'verify').stderr, /e2e\.routeHelpers is a list of module paths/);
 });
 
 test('a spec with a screenshot runs axe, or records why not', () => {

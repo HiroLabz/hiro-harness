@@ -109,12 +109,19 @@ function walk(value, name, depth) {
     for (const [key, inner] of Object.entries(value)) walk(inner, name + '.' + key, depth + 1);
   }
 }
-const module = await import(file);
+let module;
+try {
+  module = await import(file);
+} catch (error) {
+  console.error('HELPERS-IMPORT-FAILED ' + String(error?.name ?? 'Error') + ': ' + String(error?.message ?? error).split('\\n')[0]);
+  process.exit(1);
+}
 for (const [key, value] of Object.entries(module)) walk(value, key, 0);
 console.log(JSON.stringify(found));
 `;
 
 export function routeHelpers(root, modules) {
+  if (!Array.isArray(modules)) return { error: `e2e.routeHelpers is a list of module paths, such as ["src/lib/routes.ts"], not ${JSON.stringify(modules)}.` };
   const helpers = {};
   for (const module of modules) {
     const file = join(root, module);
@@ -127,7 +134,7 @@ export function routeHelpers(root, modules) {
     } catch {
       found = null;
     }
-    if (!found) return { error: `The route helpers in ${module} could not be read: ${(result.stderr || result.stdout || '').trim().split('\n').slice(-2).join(' ')}` };
+    if (!found) return { error: `The route helpers in ${module} could not be read: ${importFailure(result)}` };
     for (const [name, path] of Object.entries(found)) {
       const text = path.replace(/%7E/gi, '~').replace(/^[a-z]+:\/\/[^/]+/i, '').split(/[?#\s]/)[0];
       if (text.startsWith('/')) helpers[name] = text;
@@ -136,13 +143,27 @@ export function routeHelpers(root, modules) {
   return { helpers };
 }
 
+// The line of a failed import that says what went wrong, not Node's version banner.
+function importFailure(result) {
+  const lines = (result.stderr || result.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const marked = lines.find((line) => line.startsWith('HELPERS-IMPORT-FAILED '));
+  if (marked) return marked.slice('HELPERS-IMPORT-FAILED '.length);
+  return lines.filter((line) => !/^Node\.js v/.test(line)).slice(-2).join(' ') || 'no output';
+}
+
+// Spec source without its comments, so a helper named only in a comment is not a visit.
+function withoutComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+}
+
 // The paths a piece of spec source reaches through route helpers: a call
 // `routes.items.detail(...)`, or a path constant `routes.home` used as a value.
 export function helperPaths(source, helpers) {
   const paths = new Set();
+  const code = withoutComments(source);
   for (const [name, path] of Object.entries(helpers)) {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`(?<![\\w$.])${escaped}(?![\\w$.])`).test(source)) paths.add(path);
+    if (new RegExp(`(?<![\\w$.'"\`])${escaped}(?![\\w$.'"\`])`).test(code)) paths.add(path);
   }
   return [...paths];
 }
@@ -173,7 +194,7 @@ export function routeCoverage(root, config) {
   let error = null;
   if (config.e2e.routeHelpers?.length) {
     const read = routeHelpers(root, config.e2e.routeHelpers);
-    if (read.error) return { missing, counted, error: read.error };
+    if (read.error) return { missing, counted, error: read.error, helpersError: true };
     paths.push(...sources.flatMap((source) => helperPaths(source, read.helpers)));
   }
   if (config.e2e.pageRoutes) {
