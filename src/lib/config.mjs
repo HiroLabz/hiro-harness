@@ -54,6 +54,9 @@ export const DEFAULTS = {
     pageRoutes: false,
     // A command that prints the API's OpenAPI document; every path in it is visited by a spec.
     apiRoutesCommand: null,
+    // Modules that export the app's route helpers (`src/lib/routes.ts`). A spec that opens a
+    // page through one (`page.goto(routes.items.detail(id))`) counts as visiting it.
+    routeHelpers: [],
     // A branch that changes these files changes an e2e spec too, unless a person waives it
     // with an `E2E-Not-Needed: <reason>` commit trailer.
     requireSpecUpdate: false,
