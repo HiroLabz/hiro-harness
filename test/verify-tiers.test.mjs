@@ -6,6 +6,10 @@ import { test } from 'node:test';
 import { globToRegExp, matchesAny } from '../src/lib/glob.mjs';
 import { BRANCH, commitAll, git, harness, hook, project, readJson, scratch, writeJson } from './support.mjs';
 
+// These tests act as a developer's machine: verify never reuses a pass in CI, where they also
+// run. A test about CI sets the variable itself.
+delete process.env.CI;
+
 // Steps that record that they ran, outside the checkout so the tree stays the one verified.
 function recorder(cwd, steps) {
   const log = join(scratch('harness-ran-'), 'ran');
