@@ -1,10 +1,11 @@
 // `hiro-harness verdict record --result PASS|PASS+NOTES|FAIL --report <file>` and
-// `hiro-harness verdict show`. See lib/verdict.mjs.
+// `hiro-harness verdict show`. `verdict section` prints the part of a pull request's body that
+// CI reads, for a tool that opens pull requests itself. See lib/verdict.mjs.
 import { readFileSync } from 'node:fs';
 import { loadConfig } from './lib/config.mjs';
 import { logDecision } from './lib/decisions.mjs';
 import { git, repoRoot } from './lib/git.mjs';
-import { RESULTS, mergeBase, readVerdict, recordVerdict, reportProblems, verdictProblem } from './lib/verdict.mjs';
+import { RESULTS, mergeBase, readVerdict, recordVerdict, reportProblems, verdictProblem, verdictSection } from './lib/verdict.mjs';
 
 const [action, ...args] = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -22,8 +23,18 @@ if (action === 'show') {
   if (problem) console.error(problem);
   process.exit(problem || !verdict ? 1 : 0);
 }
+if (action === 'section') {
+  const required = { ...config, review: { ...config.review, independentVerdict: true } };
+  const problem = verdictProblem(root, required);
+  if (problem) {
+    console.error(problem);
+    process.exit(1);
+  }
+  console.log(verdictSection(root, required));
+  process.exit(0);
+}
 if (action !== 'record') {
-  console.error('usage: hiro-harness verdict record --result PASS|PASS+NOTES|FAIL --report <file> | verdict show');
+  console.error('usage: hiro-harness verdict record --result PASS|PASS+NOTES|FAIL --report <file> | verdict show | verdict section');
   process.exit(1);
 }
 const result = option('--result');

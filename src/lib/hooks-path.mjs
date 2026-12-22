@@ -8,6 +8,11 @@ import { HOOKS_PATH, LEGACY_HOOKS_PATH } from './config.mjs';
 import { git } from './git.mjs';
 import { GIT_HOOKS } from './preflight.mjs';
 
+// With extensions.worktreeConfig on, each worktree may have settings of its own, and writing
+// the shared config would change them all.
+export const hooksPathArgs = (root) =>
+  ['config', ...(git(root, ['config', '--type=bool', '--get', 'extensions.worktreeConfig']).out === 'true' ? ['--worktree'] : []), 'core.hooksPath', HOOKS_PATH];
+
 export function ensureHooksPath(root, config) {
   if ((config.hooks ?? 'githooks') !== 'githooks') return null;
   for (const hook of GIT_HOOKS) {
@@ -20,7 +25,7 @@ export function ensureHooksPath(root, config) {
   }
   const current = git(root, ['config', '--get', 'core.hooksPath']).out;
   if (!current || current === LEGACY_HOOKS_PATH) {
-    git(root, ['config', 'core.hooksPath', HOOKS_PATH]);
+    git(root, hooksPathArgs(root));
     return HOOKS_PATH;
   }
   return current;

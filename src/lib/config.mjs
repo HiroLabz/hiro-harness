@@ -25,7 +25,10 @@ export const DEFAULTS = {
   packageManager: 'pnpm',
   // A ClickUp task id: CU-<id> as ClickUp's GitHub integration writes it (CU-86abc123),
   // or a custom task id (KYS-42) when the workspace has custom ids switched on.
-  issuePattern: 'CU-[a-z0-9]*[0-9][a-z0-9]*|[A-Z][A-Z0-9]*-[0-9]+',
+  // ClickUp's ids are base-36 numbers, so none starts with a zero: CU-0trial is a placeholder.
+  issuePattern: 'CU-(?=[a-z]*[0-9])[1-9a-z][a-z0-9]{5,}|(?!CU-)[A-Z][A-Z0-9]*-[0-9]+',
+  // false: a branch or a commit may go without an id (a repository that never had them).
+  issueRequired: true,
   branches: {
     base: 'development',
     protected: ['main', 'staging', 'development'],

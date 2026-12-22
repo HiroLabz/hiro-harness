@@ -85,7 +85,7 @@ test('init adds uv steps for a Python project beside the web app', () => {
   assert.equal(e2e.requireAxe, true);
   assert.equal(e2e.pageRoutes, true);
   assert.equal(e2e.requireSpecUpdate, true);
-  assert.deepEqual(e2e.appPaths, ['src/**', 'app/**', 'components/**', 'api/**/*.py', 'worker/**/*.py'].filter((glob) => glob !== 'worker/**/*.py'));
+  assert.deepEqual(e2e.appPaths, ['app/**', 'pages/**', 'components/**', 'src/app/**', 'src/pages/**', 'src/components/**', 'src/**/*.{tsx,jsx,vue,svelte}', 'api/**/*.py', 'worker/**/*.py'].filter((glob) => glob !== 'worker/**/*.py'));
   assert.equal(e2e.apiRoutesCommand, null, 'the API names no FastAPI entrypoint and has no app/main.py');
   for (const file of ['docs/agents/standards/typescript.md', 'docs/agents/standards/python.md', '.claude/skills/e2e-tests/SKILL.md', '.claude/skills/e2e-tests/e2e.md']) {
     assert.ok(existsSync(join(cwd, file)), file);

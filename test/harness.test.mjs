@@ -98,7 +98,8 @@ test('install detects the stack, and a second run changes nothing it does not ow
   assert.match(workflow, /actions\/upload-artifact@v4/);
 
   const settings = readJson(cwd, '.claude/settings.json');
-  assert.deepEqual(settings.permissions, { allow: ['Bash(ls:*)'] });
+  assert.equal(settings.permissions.allow[0], 'Bash(ls:*)', 'the project\'s own rule stays first');
+  assert.deepEqual(Object.keys(settings.permissions), ['allow']);
   assert.equal(settings.hooks.Stop.length, 2);
   assert.equal(settings.hooks.Stop[0].hooks[0].command, 'echo theirs');
   assert.equal(settings.hooks.PreToolUse.length, 2);

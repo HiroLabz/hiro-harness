@@ -17,6 +17,7 @@ import { BASELINE_FILE, hasHarness, loadConfig, script } from '../lib/config.mjs
 import { logDecision } from '../lib/decisions.mjs';
 import { repoRoot } from '../lib/git.mjs';
 import { isTestFile, unexplainedSkips } from '../lib/tests-scan.mjs';
+import { VERIFIER } from '../lib/verdict.mjs';
 
 let payload = {};
 try {
@@ -49,6 +50,10 @@ function refuse(reason) {
   logDecision(root, { source: 'edit-guard', decision: 'refused', reason });
   console.error(`Refused: ${reason}`);
   process.exit(2);
+}
+
+if (payload.agent_type === VERIFIER) {
+  refuse('the independent verifier never changes the code it judges. Write the report outside the checkout, and report the problem as a finding.');
 }
 
 if (path === BASELINE_FILE) {

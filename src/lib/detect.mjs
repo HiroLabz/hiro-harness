@@ -100,7 +100,7 @@ const hasOwnScripts = (root) => Object.keys(readJson(join(root, 'package.json'))
 // A home folder, or a folder that holds other repositories, is not one project: installing
 // there would create a repository around them. Returns why, or null.
 export function notAProject(root) {
-  const real = (path) => { try { return realpathSync(path); } catch { return path; } };
+  const real = (path) => { try { return realpathSync.native(path); } catch { return path; } };
   const at = real(root);
   if (at === real(homedir()) || at === parse(at).root) return `${root} is not a project folder.`;
   if (git(root, ['rev-parse', '--show-toplevel']).ok) return null;

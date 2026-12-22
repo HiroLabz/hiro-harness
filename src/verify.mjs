@@ -7,10 +7,11 @@
 //   hiro-harness verify --staged              what the next commit carries: the pre-commit tier
 //   hiro-harness verify --fast                the full gate minus the full-tier steps
 //   hiro-harness verify --check               CI: never writes the baseline
+//   hiro-harness verify --keep-going          runs every step even after one failed
 //   hiro-harness verify --allow-drop "<why>"  a person lowering the test baseline, with the
 //                                              reason recorded in the file
 //
-// In order, stopping at the first failure:
+// In order. Checks 1 to 3 all report before the run stops; the steps stop at the first failure:
 //   1. no skipped or focused test without a recorded reason; no retry in a test runner's
 //      config, a test, a script or a step (checks.retries); no TODO on an added line, or
 //      in any file (checks.markers "all"); no merged migration edited (checks.migrations);
@@ -79,8 +80,16 @@ excludeAgentWorktrees(root);
 const started = Date.now();
 // How many configured steps ran, so coverage is only judged after a step that could write it.
 let stepsRun = 0;
+let stepFailures = 0;
 const config = loadConfig(root);
+// The checks before the steps are cheap, so all of them report before the run stops: one round
+// shows every problem. --keep-going does the same for the steps.
+const keepGoing = args.includes('--keep-going');
+const failed = new Set();
+let collecting = false;
 const summary = [];
+// A check that failed and carried on must not also say it passed.
+summary.push = (line) => (failed.has(line.slice(0, line.indexOf(': '))) && line.includes(': PASSED') ? summary.length : Array.prototype.push.call(summary, line));
 let label = '';
 
 function finish(ok) {
@@ -89,10 +98,15 @@ function finish(ok) {
   process.exit(ok ? 0 : 1);
 }
 
-function fail(name, message) {
+// `fatal`: what comes next needs this, so there is nothing to carry on with.
+function fail(name, message, { fatal = false } = {}) {
   summary.push(`${name}: FAILED`);
   console.error(`\n${name}: FAILED\n${message}`);
-  finish(false);
+  if (!collecting || fatal) finish(false);
+  failed.add(name);
+}
+function stopIfFailed() {
+  if (failed.size > 0 && !keepGoing) finish(false);
 }
 
 if (config.error) fail('config', config.error);
@@ -114,6 +128,7 @@ if (!staged && process.env.HARNESS_LOCK_HELD !== String(process.ppid)) {
 }
 
 // --- the staged tier: what the next commit carries -----------------------------------------
+collecting = true;
 if (staged) {
   const files = stagedFiles(root);
   const skips = files
@@ -134,8 +149,9 @@ if (staged) {
     if (problems.length > 0) fail('markers', commentsMessage(problems));
     summary.push('markers: PASSED (none in the staged files)');
   }
+  stopIfFailed();
   await runSteps((config.verify.steps ?? []).filter((step) => step.staged), files, 'staged');
-  finish(true);
+  finish(failed.size === 0);
 }
 
 // --- what changed ----------------------------------------------------------------------------
@@ -274,7 +290,7 @@ if (config.e2e.requireSpecUpdate) {
 // --- reuse a pass on this exact tree -------------------------------------------------------
 // The checks above also read the branch's commits, its name and its docs, which can change
 // while the recorded pass still covers the code, so they run every time.
-if (reuse && !check && dropIndex < 0 && !process.env.CI && (changed || mode === 'full')) {
+if (failed.size === 0 && reuse && !check && dropIndex < 0 && !process.env.CI && (changed || mode === 'full')) {
   const stamp = fingerprint(root);
   const modes = mode === 'full' ? ['full'] : ['full', 'changed'];
   const pass = stamp ? coveringPass(root, stamp, config.verify.docsOnly, matchesAny, modes) : null;
@@ -294,7 +310,7 @@ if (existsSync(baselinePath)) {
   try {
     baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
   } catch (error) {
-    fail('ratchet', `${BASELINE} is not valid JSON: ${error.message}`);
+    fail('ratchet', `${BASELINE} is not valid JSON: ${error.message}`, { fatal: true });
   }
 }
 
@@ -354,7 +370,7 @@ if (config.e2e.pageRoutes || config.e2e.apiRoutesCommand) {
   if (coverage.error) {
     fail('e2e routes', coverage.helpersError
       ? `${coverage.error}\n\nThe route helpers come from the modules in e2e.routeHelpers in ${CONFIG_FILE}. Fix the module so Node can import it (22.18 or later reads TypeScript), or the setting.`
-      : `${coverage.error}\n\nThe API's routes come from e2e.apiRoutesCommand in ${CONFIG_FILE}. Fix the app so it imports, or the command.`);
+      : `${coverage.error}\n\nThe API's routes come from e2e.apiRoutesCommand in ${CONFIG_FILE}. Fix the app so it imports, or the command.`, { fatal: true });
   }
   routesExempt = routesBefore.filter((route) => coverage.missing.includes(route));
   const missing = coverage.missing.filter((route) => !routesExempt.includes(route));
@@ -382,7 +398,7 @@ let baselineDirty = false;
 // loosening was written by hand or by --allow-drop, and either is a person's decision.
 if (check) {
   if (!ratchetBase) {
-    fail('ratchet', `No ${ratchetRef ?? config.branches.base} to compare with, so the ratchet would measure nothing. Check out with full history (actions/checkout fetch-depth: 0).`);
+    fail('ratchet', `No ${ratchetRef ?? config.branches.base} to compare with, so the ratchet would measure nothing. Check out with full history (actions/checkout fetch-depth: 0).`, { fatal: true });
   }
   const shown = git(root, ['show', `${ratchetBase}:${BASELINE}`]);
   let before = {};
@@ -430,12 +446,12 @@ const figureSettings = ratchetSettings(config);
   if (figureSettings.suppressions) add(suppressions(files, read, figureSettings.suppressions));
   if (figureSettings.budgets) {
     const ts = loadTypeScript(root);
-    if (!ts) fail('budgets', 'ratchet.budgets reads the code with the project\'s own TypeScript: add typescript as a dev dependency.');
+    if (!ts) fail('budgets', 'ratchet.budgets reads the code with the project\'s own TypeScript: add typescript as a dev dependency.', { fatal: true });
     add(budgets(files, read, figureSettings.budgets, config, ts));
   }
   if (figureSettings.duplication) {
     const result = duplication(root, figureSettings.duplication);
-    if (result.error) fail('duplication', result.error);
+    if (result.error) fail('duplication', result.error, { fatal: true });
     add(result);
   }
   if (applyFigures(measured, where)) baselineDirty = true;
@@ -461,10 +477,10 @@ if (!bar) {
 } else {
   const fell = ['testFiles', 'testCases'].filter((key) => counts[key] < bar[key]);
   if (fell.length > 0 && dropReason) {
-    if (check) fail('ratchet', '--allow-drop cannot be combined with --check.');
+    if (check) fail('ratchet', '--allow-drop cannot be combined with --check.', { fatal: true });
     const drops = [...(baseline?.drops ?? []), { date: new Date().toISOString().slice(0, 10), base: ratchetBase, from: bar, to: counts, reason: dropReason }];
     baseline = { ...(baseline ?? {}), drops };
-    writeBaseline(baseline);
+    if (failed.size === 0) writeBaseline(baseline);
     summary.push(`ratchet: PASSED (drop recorded: ${dropReason}; commit ${BASELINE})`);
   } else if (fell.length > 0 && !recordedDrop) {
     const detail = fell.map((key) => `  ${key}: ${bar[key]} on ${ratchetRef}, ${counts[key]} now`).join('\n');
@@ -493,12 +509,14 @@ if ((tightened || axeTightened || routesTightened) && !check) {
   baselineDirty = true;
   summary.push(`exemptions: ${exempt.length + axeExempt.length + routesExempt.length} left`);
 }
-if (baselineDirty && !check) {
+if (baselineDirty && !check && failed.size === 0) {
   writeBaseline(baseline);
   summary.push(`note: ${BASELINE} tightened or recorded a drop; commit it with this change`);
 }
 
 // --- 4. the configured steps ---------------------------------------------------------------
+stopIfFailed();
+collecting = false;
 const steps = config.verify.steps ?? [];
 if (steps.length === 0) {
   fail('steps', `${CONFIG_FILE} has no verify.steps. A gate that runs nothing can't fail, so it proves nothing.`);
@@ -513,9 +531,13 @@ if (changedList && changedList.every((file) => matchesAny(file, config.verify.do
   summary.push('steps: skipped (only docs changed)');
 } else {
   await runSteps(steps, changedList, mode);
-  checkCoverage();
-  coverageRatchet();
+  stopIfFailed();
+  if (failed.size === 0) {
+    checkCoverage();
+    coverageRatchet();
+  }
 }
+if (failed.size > 0) finish(false);
 
 // --- record the pass -----------------------------------------------------------------------
 const endStamp = fingerprint(root);
@@ -601,8 +623,11 @@ function applyFigures(measured, where) {
   const { worse, next, tightened } = compareFigures(measured, baseline?.figures);
   const shown = Object.entries(measured).map(([name, value]) => `${name} ${value}`).join(', ');
   if (worse.length > 0) {
-    if (!dropReason) fail('ratchet figures', figuresMessage(worse, where, allowDrop));
-    if (check) fail('ratchet', '--allow-drop cannot be combined with --check.');
+    if (!dropReason) {
+      fail('ratchet figures', figuresMessage(worse, where, allowDrop));
+      return false;
+    }
+    if (check) fail('ratchet', '--allow-drop cannot be combined with --check.', { fatal: true });
     for (const { name, to } of worse) next[name] = to;
     const figures = Object.fromEntries(worse.map(({ name, from, to }) => [name, { from, to }]));
     const drops = [...(baseline?.drops ?? []), { date: new Date().toISOString().slice(0, 10), figures, reason: dropReason }];
@@ -646,10 +671,12 @@ function failStep(step, seconds, command, block) {
   const time = String(seconds).includes('killed') ? seconds : `${seconds}s`;
   const text = `${step.name}: FAILED (${time}) \`${command}\`\n${block}`;
   const dir = stateDir(root);
-  if (dir) writeFileSync(join(dir, 'last-failure'), `${text}\n`);
+  if (dir) writeFileSync(join(dir, 'last-failure'), `${text}\n`, { flag: stepFailures > 0 ? 'a' : 'w' });
+  stepFailures++;
   summary.push(`${step.name}: FAILED (${seconds}s)`);
   console.error(`\n${text}`);
-  finish(false);
+  if (!keepGoing) finish(false);
+  failed.add(step.name);
 }
 
 // Runs the steps for a tier. `files` is the changed or staged list, or null for "all".
@@ -678,6 +705,7 @@ async function runSteps(list, files, tier) {
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (result.status !== 0) {
       failStep(step, result.signal ? `${seconds}s, killed by ${result.signal}` : seconds, command, failureBlock(result.output, { tests: step.expect === 'tests' }));
+      continue;
     }
     // A step that expects tests and ran none proved nothing. Its `changed` command may
     // rightly find no related test (a change to a script or a style), so that is a note.
@@ -693,6 +721,7 @@ async function runSteps(list, files, tier) {
           `  ${step.name}: FAILED: the step ran no tests, so it proved nothing. Check the command and the test include pattern; run it alone: ${command}` +
             (count === null ? '\n  (No test count was found in its output. verify reads vitest, jest, node:test, Playwright, pytest, dart test, flutter test, PHPUnit and Pest; for another runner, remove "expect" from the step.)' : ''),
         );
+        continue;
       }
       detail = count ? `; ${count} tests` : '; no test is related to the changed files';
     }
