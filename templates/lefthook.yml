@@ -1,0 +1,24 @@
+# The git hooks, run by lefthook (https://lefthook.dev) for everyone who commits here, person or
+# agent. The checks are hiro-harness's: each .githooks/<hook> runs the installed package, and
+# harness.config.json says what each one checks (verify.preCommit, verify.prePush). This file
+# only says when they run. `hiro-harness init --hooks lefthook` wrote it; add the project's own
+# jobs beside the harness's, never in place of them.
+#
+# Never skip them: --no-verify, LEFTHOOK=0, LEFTHOOK_EXCLUDE and `lefthook uninstall` are refused
+# by the agent's guard, and CI runs the same gate.
+pre-commit:
+  jobs:
+    - name: hiro-harness
+      run: sh .githooks/pre-commit
+
+commit-msg:
+  jobs:
+    - name: hiro-harness
+      run: sh .githooks/commit-msg {1}
+
+pre-push:
+  jobs:
+    - name: hiro-harness
+      run: sh .githooks/pre-push {1} {2}
+      # pre-push reads the refs being pushed on stdin; lefthook passes them only on request.
+      use_stdin: true

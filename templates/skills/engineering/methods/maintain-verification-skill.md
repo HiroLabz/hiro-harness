@@ -1,35 +1,74 @@
-<!-- From pstack (MIT, see ../NOTICE.md), adapted. ../SKILL.md's house rules win. -->
+<!-- hiro-harness's own, merged with pstack's version (MIT, see ../NOTICE.md). ../SKILL.md's house rules win. -->
 
-# Maintain a verification skill
+# Keep the feature map honest
 
-A feature map rots the moment the app changes. This skill is the upkeep loop for the project's `verify-app` skill. The unit of rigor is the feature, not every sentence: cover every feature file from source and exercise every feature live, without terminalising every bullet.
+The feature map under `.claude/skills/verify-app/features/` says, for each thing a user can
+do, how to reach it, how to drive it and what proves it worked. It goes stale the moment the
+app changes, and a stale recipe teaches the next agent the wrong steps. This method is the
+upkeep: every feature read from the source, every feature driven live.
 
-## Outcomes
+## What you may change
 
-Pick one, and say which:
+Only the verify-app skill's own project files: `app.md`, `features/`, and helper scripts
+they name. Never product code. When the app no longer does what a recipe says, decide which
+it is:
 
-- **clean** — every feature got source and live coverage; nothing worth shipping. No branch, no PR.
-- **changed** — one PR ships proven doc, harness, or map corrections.
-- **blocked** — coverage could not finish or a proven fix could not ship safely. Say exactly what blocked it.
+- **Drift:** the recipe is wrong and the app is right. Fix the recipe.
+- **A harness gap:** the app works, but the recipe can't drive it (a handle changed, a seed
+  is missing). Fix the recipe or its helper.
+- **A product bug:** the app is wrong. Don't edit the recipe to match it. Report it, with
+  the steps and what you saw, as a ClickUp task.
 
-## Edit scope
+## 1. The index
 
-Only edit `app.md` and `features/` in the `verify-app` skill. Never edit product code during a run: a behavior the map describes that the app no longer does is either doc drift (fix the map) or a product regression (report it, don't paper over it in docs).
+`{{VERIFY}}` already refuses a map whose index misses a recipe or links a missing one, a
+recipe without "How to get to it", "Driving it" or "What proves it worked", and a recipe that
+names a file (in backticks) that no longer exists. Start there: fix what it reports. Then
+read `features/README.md` for what no check sees: two recipes for one feature, an entry whose
+description no longer matches its recipe.
 
-## Pass
+Each recipe names its spec and its source in backticks (`e2e/sign-in.spec.ts`,
+`src/app/sign-in/page.tsx`), so verify notices when one moves, and notes a recipe whose files
+a branch changed.
 
-0. **Locate the target.** `.claude/skills/verify-app/`: `app.md` and `features/` are the project's. SKILL.md is the harness's and is never edited.
+## 2. From the source
 
-1. **Index hygiene.** Read the feature map README and glob its sibling files. Fix missing, extra, duplicate, or dead entries. Lightweight; no generated inventory.
+For each feature file, read the code it describes: the route or screen, the handler, what it
+saves. Note every claim the recipe makes that the code no longer supports, with a `file:line`.
+Many features: give each one to a read-only subagent that returns the feature's summary, its
+entry points, the drift it found (or "none"), and one recipe to drive it. Subagents never
+drive the app and never edit files. Spot-check the drift they cite, and merge recipes that
+need the same app state into one drive.
 
-2. **Source wave.** One read-only subagent per feature file, launched concurrently. Each explains "how does this user-facing feature work?" from source, flags likely doc drift with citations, and returns one concise live-verification recipe. Children never drive the app and never edit files. Return shape: feature summary / source entry points / likely drift or none / one recipe.
+Then look for user-facing features with no recipe: routes, screens and commands added since
+the map was last touched (`git log --since=<the map's last commit date> --stat`). Name the
+source path before you call one missing.
 
-3. **Reconcile.** Every feature file has a returned summary. Merge overlapping recipes into as few app states as practical. Spot-check cited drift; don't re-prove clean claims. Sweep recent churn for user-facing surfaces missing from the map — require a concrete source path before calling one missing.
+## 3. Live
 
-4. **Live pass.** Required even when source looks clean. The coordinator owns all driving; follow the verification skill's own launch model — one long-lived instance driven serially for servers and UIs, or a fresh isolated session per drive for short-lived CLIs (the skill's Launch section decides, not this one). Exercise every feature at least once, and hold three invariants the whole pass, whatever the failure: (1) never drive an instance you haven't health-checked since it last did something surprising — doctor before first drive, doctor on each fresh session where sessions are the unit, doctor again after any failed drive, and where doctor can't see the failure (a wedged UI state on a healthy process), reset to a known state or relaunch rather than hoping; (2) evidence captured so far survives every cleanup, checked at its named location, not assumed; (3) nothing a drive started outlives that drive's usefulness — failed-iteration residue is cleaned whether the session is stuck, exited, or shared (for a shared instance, clean the residue, not the instance). A doctor failure caused by skill drift is drift: fix it under edit scope and retry once — restart whatever the fix invalidated, nothing more — before calling the pass `blocked`. A feature that can't be reached is `verified-unreachable` only with the concrete prerequisite (auth, entitlement, OS, external state) and the route attempted; if the map omits that prerequisite, that's drift. Any harness fix from triage gets re-driven live before it ships. Final teardown happens after the last drive of the run — including those re-proofs — so nothing outlives the run (evidence stays, per the skill).
+Required even when the source looked clean. Start the app as `app.md` says and run its
+Doctor check. Drive every feature at least once, one at a time, against that one instance:
 
-5. **Triage.** Wrong or missing user-POV description → doc drift, fix it. Working behavior the harness can't drive → harness gap, fix it; a harness fix follows the same helpers rule as generation (scripts executable, invocation documented in the skill body). App behavior that's actually broken → product gap; record it for the user, keep it out of this PR.
+- Run the Doctor check again after any drive that failed or surprised you. Never drive an
+  instance in a state you haven't checked.
+- A feature you can't reach is `unreachable` only with the reason (a role, a third party, a
+  device) and the route you tried. If the recipe doesn't name that prerequisite, that is
+  drift.
+- Never weaken a recipe's end state to make it pass. A journey that fails is a finding.
+- A drive that fails for a reason outside the feature (the seed was used up by an earlier
+  run, a rate limit, a stopped worker) is not drift and not a bug: reset to the state the
+  recipe's "Gotchas" names, then drive it again. If the recipe didn't name that state, add it.
+- Keep the evidence (screenshots, output) where `app.md` says, and check it is still there
+  after the cleanup.
 
-6. **Ship or stop.** For changed: one PR of proven corrections, re-read every changed file first. For clean or blocked: no PR, report the outcome and the coverage honestly.
+## 4. Ship or stop
 
-Keep concise run notes (features covered, unreachable prerequisites, confirmed drift, outcome) in a scratch location; don't commit them.
+Say which outcome it was:
+
+- **Clean:** every feature read and driven, nothing to change. No branch, no PR.
+- **Changed:** one pull request with the proven recipe fixes. Each fix was driven live after
+  it was made.
+- **Blocked:** say exactly what stopped the pass and which features it didn't reach.
+
+Report the features covered, the drift fixed, the product bugs filed, and anything
+unreachable with its reason. Remove the "Draft" line from each recipe you drove end to end.

@@ -2,8 +2,8 @@
 // doesn't carry, so the prepare script, `setup` and the session-start hook all call this.
 // It only ever sets an unset value, or moves the pre-0.4 one: a hooks path the project
 // chose for itself (husky, lefthook) is never overwritten.
-import { chmodSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { HOOKS_PATH, LEGACY_HOOKS_PATH } from './config.mjs';
 import { git } from './git.mjs';
 import { GIT_HOOKS } from './preflight.mjs';
@@ -24,4 +24,22 @@ export function ensureHooksPath(root, config) {
     return HOOKS_PATH;
   }
   return current;
+}
+
+// Claude Code puts an agent's worktree at .claude/worktrees/ inside the checkout. Git lists it
+// as an untracked folder, `git add -A` would commit it as a broken submodule, and the tree's
+// fingerprint would change each time the agent commits. The local exclude file is shared by
+// every worktree and is never committed, so no project file changes.
+const NESTED_WORKTREES = '/.claude/worktrees/';
+export function excludeAgentWorktrees(root) {
+  const { ok, out } = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude']);
+  if (!ok || !out) return;
+  try {
+    const current = existsSync(out) ? readFileSync(out, 'utf8') : '';
+    if (current.split('\n').includes(NESTED_WORKTREES)) return;
+    mkdirSync(dirname(out), { recursive: true });
+    appendFileSync(out, `${current === '' || current.endsWith('\n') ? '' : '\n'}${NESTED_WORKTREES}\n`);
+  } catch {
+    // A read-only git folder: the file lists below still leave nested checkouts out.
+  }
 }

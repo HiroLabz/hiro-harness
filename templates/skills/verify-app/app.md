@@ -11,6 +11,15 @@ The exact commands, and what "ready" looks like. For example:
 How to start it on other ports for a second worktree, if that is possible.
 -->
 
+## Doctor
+
+<!--
+One read-only check that says whether a running instance is worth driving, run before the
+first drive and after any drive that surprised you. For example:
+  curl -fsS http://localhost:4000/health   # this checkout's build, database reachable
+  psql "$DATABASE_URL" -Atc "select count(*) from users"   # migrated and seeded: 2
+-->
+
 ## Data
 
 <!--
@@ -36,7 +45,7 @@ Where sent email, queued jobs and uploaded files can be read locally.
 
 ## Features
 
-<!-- One line per recipe under features/, as: [Feature](features/<name>.md): what it covers. -->
+The feature map is `features/README.md`: one recipe per thing a user can do.
 
 ## What this setup can't prove
 

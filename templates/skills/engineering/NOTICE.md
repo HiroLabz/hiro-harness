@@ -9,7 +9,7 @@ The files in `playbooks/`, `methods/`, `principles/` and `references/` are adapt
 
 `SKILL.md` and `.claude/agents/independent-verifier.md` are adapted from poteto-mode and its Shipping playbook: one verifier per PR, never the author, base against head, PASS / PASS+NOTES / FAIL.
 
-Changed: frontmatter, model tables and notes for other agents removed, names mapped to this harness, scripts not included.
+Changed: frontmatter, model tables and notes for other agents removed, names mapped to this harness, scripts not included. `methods/blast-radius.md` and `methods/maintain-verification-skill.md` were rewritten for this harness; `methods/correct.md` is its own.
 
 ## LICENSE
 

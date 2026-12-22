@@ -2,7 +2,7 @@
 // after upgrading the package: it refreshes what the harness owns and leaves the rest.
 //
 //   hiro-harness init [project-dir] [--dry-run] [--preset nextjs|react-vite|node|react-native|library|flutter|dart|php|python]
-//                      [--pm pnpm|npm|yarn|bun] [--base <branch>] [--hooks auto|githooks|integrate|none]
+//                      [--pm pnpm|npm|yarn|bun] [--base <branch>] [--hooks auto|githooks|lefthook|integrate|none]
 //
 // `hiro-harness install` is the usual way in: it asks, adds the dependency, then runs this.
 //
@@ -14,10 +14,12 @@
 //     the block between the hiro-harness markers in AGENTS.md and CLAUDE.md
 //     the harness's hook entries in .claude/settings.json, and .claude/harness-hook.mjs
 //     the git hook shims in .githooks/ (and, with hooks: integrate, a line in .husky/*)
-//     the Claude Code skills' SKILL.md files (harness-setup, verify-app, maintain-docs)
+//     the Claude Code skills' SKILL.md files (harness-setup, verify-app, maintain-docs,
+//     e2e-tests for a web app) and the engineering skill's folders
 //   created once, then the project's to edit
 //     harness.config.json, harness.baseline.json, .github/pull_request_template.md,
 //     .github/workflows/verify.yml, docs/agents/README.md, .claude/skills/verify-app/app.md,
+//     .claude/skills/verify-app/features/README.md,
 //     the verify, verify:changed, verify:staged, verify:fast, pr and prepare scripts
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -96,7 +98,7 @@ function option(name) {
 const VALUE_OPTIONS = ['--preset', '--pm', '--base', '--hooks'];
 const positional = args.filter((arg, index) => !arg.startsWith('--') && !VALUE_OPTIONS.includes(args[index - 1]));
 if (positional.length > 1 || args.includes('--help')) {
-  die('usage: hiro-harness init [project-dir] [--dry-run] [--preset <preset>] [--pm pnpm|npm|yarn|bun] [--base <branch>] [--hooks auto|githooks|integrate|none]');
+  die('usage: hiro-harness init [project-dir] [--dry-run] [--preset <preset>] [--pm pnpm|npm|yarn|bun] [--base <branch>] [--hooks auto|githooks|lefthook|integrate|none]');
 }
 const dryRun = args.includes('--dry-run');
 const target = resolve(positional[0] ?? '.');
@@ -112,7 +114,7 @@ if (!existsSync(join(target, 'package.json')) && !otherLanguage) {
 
 const report = [];
 const notes = [];
-const PAST = { create: 'created', update: 'updated', set: 'set', keep: 'kept' };
+const PAST = { create: 'created', update: 'updated', set: 'set', unset: 'unset', keep: 'kept' };
 // One report line: what happened or, in a dry run, what would.
 function log(verb, text) {
   const label = verb === 'keep' ? (dryRun ? 'keep' : 'kept') : dryRun ? `would ${verb}` : PAST[verb];
@@ -182,7 +184,7 @@ const currentHooksPath = git(['config', '--get', 'core.hooksPath']).out;
 const husky = has('.husky');
 const lefthook = ['lefthook.yml', 'lefthook.yaml', '.lefthook.yml'].some(has);
 const ownHooksPath = currentHooksPath && currentHooksPath !== HOOKS_PATH && currentHooksPath !== LEGACY_HOOKS_PATH;
-const HOOK_MODES = ['githooks', 'integrate', 'none'];
+const HOOK_MODES = ['githooks', 'lefthook', 'integrate', 'none'];
 const hooksOption = option('--hooks');
 if (hooksOption && ![...HOOK_MODES, 'auto'].includes(hooksOption)) die(`unknown --hooks "${hooksOption}". Use one of: auto, ${HOOK_MODES.join(', ')}.`);
 const detectedHooks = husky || lefthook || ownHooksPath ? 'integrate' : 'githooks';
@@ -406,6 +408,8 @@ if (!has(APP_NOTES)) {
   notes.push(`Fill in ${APP_NOTES}: how to start this app, who to sign in as, and how to read what an action saved. The verify-app skill reads it before it drives anything.`);
 }
 createOnce(APP_NOTES, template('skills/verify-app/app.md'));
+// The feature map: one recipe per thing a user can do, the project's to write.
+createOnce('.claude/skills/verify-app/features/README.md', template('skills/verify-app/features/README.md'));
 
 // --- .claude/settings.json and its launcher ---------------------------------------------------
 // Every hook runs `node .claude/harness-hook.mjs <name>`: a committed launcher that runs the
@@ -426,6 +430,7 @@ const OURS = {
     { matcher: 'Write|Edit|MultiEdit', hooks: [entry(run('edit-guard'), { timeout: 10 })] },
   ],
   Stop: [{ hooks: [entry(run('stop'), { timeout: 1800, statusMessage: 'Running verify on what this session changed...' })] }],
+  SubagentStop: [{ hooks: [entry(run('subagent-stop'), { timeout: 1800, statusMessage: 'Running verify in the worktree of this agent...' })] }],
 };
 
 const hadSettings = has(SETTINGS);
@@ -439,12 +444,22 @@ for (const [event, groups] of Object.entries(OURS)) {
     .filter((group) => group.hooks.length > 0);
   settings.hooks[event] = [...others, ...groups];
 }
+// Claude Code starts an agent's worktree from the default branch, without this task's commits.
+if (settings.worktree?.baseRef === undefined) settings.worktree = { ...settings.worktree, baseRef: 'head' };
 write(SETTINGS, `${JSON.stringify(settings, null, 2)}\n`);
-log(hadSettings ? 'update' : 'create', `${SETTINGS} (the harness hooks; other settings and hooks are untouched)`);
+log(hadSettings ? 'update' : 'create', `${SETTINGS} (the harness hooks, and agent worktrees that start from your HEAD; other settings and hooks are untouched)`);
 
 // --- the pull request template, CI and the area-docs starter ---------------------------------
 if (has(PR_TEMPLATE)) {
-  const missing = ['Acceptance criteria', 'AI review', ...(browser ? ['Screenshots'] : [])].filter((heading) => !new RegExp(`^##\\s+${heading}\\s*$`, 'im').test(read(PR_TEMPLATE)));
+  const headed = (heading) => new RegExp(`^##\\s+${heading}\\s*$`, 'im').test(read(PR_TEMPLATE));
+  const missing = ['Acceptance criteria', 'AI review', ...(browser ? ['Screenshots'] : []), ...(config.pr?.requireTestSteps ? ['Test steps'] : [])].filter((heading) => !headed(heading));
+  if (!headed('Blast radius')) {
+    if (headed('Affected boundaries')) {
+      notes.push(`${PR_TEMPLATE}: rename "## Affected boundaries" to "## Blast radius". \`${script(config, 'pr')}\` still accepts the old heading, with a note, but expects a "Safe because:" line under the new one (the engineering skill's blast-radius method).`);
+    } else {
+      missing.push('Blast radius');
+    }
+  }
   if (missing.length > 0) {
     notes.push(`${PR_TEMPLATE} is the project's own and is kept, but \`${script(config, 'pr')}\` needs these sections in a PR body: ${missing.map((heading) => `"## ${heading}"`).join(', ')}. Add them to the template (the harness's version is node_modules/${PACKAGE}/templates/pull_request_template.md).`);
   }
@@ -548,6 +563,27 @@ if (config.hooks === 'githooks') {
   } else if (currentHooksPath !== HOOKS_PATH) {
     notes.push(`This repository already uses git hooks from "${currentHooksPath}", so the harness's are not switched on. Run \`hiro-harness init --hooks integrate\` to call them from there.`);
   }
+} else if (config.hooks === 'lefthook') {
+  // lefthook installs its hooks into the git dir's hooks folder, which a core.hooksPath would
+  // hide, so the harness's own setting is handed over. One the project chose is left alone.
+  if (currentHooksPath === HOOKS_PATH || currentHooksPath === LEGACY_HOOKS_PATH) {
+    if (!dryRun) git(['config', '--unset', 'core.hooksPath']);
+    log('unset', `git config core.hooksPath (lefthook runs the hooks now)`);
+  } else if (currentHooksPath) {
+    notes.push(`core.hooksPath is "${currentHooksPath}", which hides lefthook's hooks. Remove it once you have moved those hooks into lefthook.yml: git config --unset core.hooksPath`);
+  }
+  if (!lefthook) {
+    write('lefthook.yml', template('lefthook.yml'));
+    log('create', 'lefthook.yml');
+  } else {
+    const file = ['lefthook.yml', 'lefthook.yaml', '.lefthook.yml'].find(has);
+    const text = read(file);
+    const absent = GIT_HOOKS.filter((hook) => !text.includes(`${HOOKS_PATH}/${hook}`));
+    if (absent.length > 0) notes.push(`${file} does not call the harness's ${absent.join(', ')}. Add them as templates/lefthook.yml in the hiro-harness package shows.`);
+  }
+  notes.push(
+    `Install lefthook's git hooks in this checkout: ${pm} exec lefthook install. The lefthook package does it on every install once ${pm === 'pnpm' ? 'pnpm may run its build script (add "lefthook" to pnpm.onlyBuiltDependencies in package.json)' : 'it is a dev dependency'}.`,
+  );
 } else if (config.hooks === 'integrate') {
   if (husky) {
     for (const hook of GIT_HOOKS) {

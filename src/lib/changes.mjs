@@ -4,6 +4,9 @@
 //   mergeBase    where this branch left it
 //   changedFiles every path that differs from a commit (committed since, staged, unstaged,
 //                untracked), or every file when there is nothing to compare with
+//   newFiles     the paths a branch added since a commit: added, copied or renamed to, or
+//                untracked. A deletion or an edit is not new
+//   userVisibleCommits the feat and fix commits since a commit, by their first line
 //   stagedFiles  what the next commit carries
 //   addedLines   the line numbers each file gained, from `git diff -U0`
 import { existsSync, readFileSync } from 'node:fs';
@@ -11,7 +14,8 @@ import { join } from 'node:path';
 import { git } from './git.mjs';
 
 const lines = (out) => (out ? out.split('\n').filter(Boolean) : []);
-const zlist = (out) => out.split('\0').filter(Boolean);
+// Git lists a checkout nested in this one (an agent's worktree) as `dir/`: it isn't a file.
+const zlist = (out) => out.split('\0').filter((path) => path && !path.endsWith('/'));
 
 export function baseRef(root, config) {
   const base = config.branches.base;
@@ -33,6 +37,23 @@ export function changedFiles(root, since) {
   if (!since) return zlist(git(root, ['ls-files', '-co', '--exclude-standard', '-z']).out);
   const tracked = zlist(git(root, ['diff', '--name-only', '-z', since]).out);
   return [...new Set([...tracked, ...untracked(root)])].sort();
+}
+
+export function newFiles(root, since) {
+  if (!since) return [];
+  const added = zlist(git(root, ['diff', '--name-only', '-z', '-M', '--diff-filter=ACR', since]).out);
+  return [...new Set([...added, ...untracked(root)])].sort();
+}
+
+// Conventional Commits: feat or fix, with an optional scope and `!`.
+const USER_VISIBLE = /^(feat|fix)(\([^)]*\))?!?:\s/;
+
+// The first lines of the commits since `since` that change what a user sees. Merge commits
+// (a CI checkout of a pull request is one) don't count.
+export function userVisibleCommits(root, since) {
+  if (!since) return [];
+  const log = git(root, ['log', '--no-merges', '--format=%s', `${since}..HEAD`]);
+  return log.ok ? lines(log.out).filter((subject) => USER_VISIBLE.test(subject)) : [];
 }
 
 export function stagedFiles(root) {

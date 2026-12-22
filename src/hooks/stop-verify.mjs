@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Claude Code hook: verify exiting 0 is the definition of done, and the agent can't skip it.
 //
-// Three modes, wired up in .claude/settings.json:
+// Four modes, wired up in .claude/settings.json:
 //   --session-start   remember the tree this session started from, and make sure the git
 //                     hooks are switched on in this checkout
 //   --user-prompt     a person is back: restore the failure budget
+//   --subagent        SubagentStop: the same gate for an agent that worked in a git worktree
+//                     of its own, which the session's Stop hook never looks at
 //   (default)         the Stop hook: run verify, and block the turn from ending if it fails
 //
 // On a failure it exits 2. Claude Code then hands the output below to the agent, which
@@ -28,13 +30,16 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasHarness, loadConfig } from '../lib/config.mjs';
-import { ensureHooksPath } from '../lib/hooks-path.mjs';
-import { coveringPass, currentBranch, fingerprint, git, repoRoot, stateDir } from '../lib/git.mjs';
+import { ensureHooksPath, excludeAgentWorktrees } from '../lib/hooks-path.mjs';
+import { coveringPass, currentBranch, fingerprint, git, repoRoot, stateDir, takeVerifyLock } from '../lib/git.mjs';
 import { matchesAny } from '../lib/glob.mjs';
 import { isProtected } from '../lib/rules.mjs';
+import { VERIFIER } from '../lib/verdict.mjs';
 import { logDecision } from '../lib/decisions.mjs';
 
 const VERIFY = join(dirname(fileURLToPath(import.meta.url)), '..', 'verify.mjs');
+// Agents that read and report; the verifier never changes the code it judges.
+const READ_ONLY_AGENTS = [VERIFIER, 'Explore', 'Plan'];
 const UNVERIFIED = "This tree is not verified. CI's verify is the authority.";
 
 function readPayload() {
@@ -57,13 +62,18 @@ const root = repoRoot(payload.cwd ?? process.cwd());
 if (!hasHarness(root)) process.exit(0);
 
 const config = loadConfig(root);
+excludeAgentWorktrees(root);
 const state = stateDir(root);
 if (!state) process.exit(0);
 const sessions = join(state, 'sessions');
 mkdirSync(sessions, { recursive: true });
-const session = String(payload.session_id ?? 'unknown').replace(/[^A-Za-z0-9._-]/g, '_');
+const subagent = mode === '--subagent';
+const safe = (id) => String(id ?? 'unknown').replace(/[^A-Za-z0-9._-]/g, '_');
+const session = safe(payload.session_id);
 const baselineFile = join(sessions, `${session}.baseline`);
-const attemptsFile = join(sessions, `${session}.attempts`);
+// Each agent has its own failure budget and log.
+const runId = subagent ? `${session}.${safe(payload.agent_id)}` : session;
+const attemptsFile = join(sessions, `${runId}.attempts`);
 
 if (mode === '--session-start') {
   // Write-if-absent: a resume or a compaction fires SessionStart again on the same id, and
@@ -99,9 +109,25 @@ if (mode === '--user-prompt') {
 // CI and the git hooks hold the rules; the agent is never held at the end of a turn.
 if (config.stopHook.mode === 'off') process.exit(0);
 
+// --- gate 0: a subagent's own worktree -----------------------------------------------------
+// Agents that share the session's checkout edit it at the same time, so one that finishes
+// first would be failed for another's half-written file. The session's Stop hook verifies
+// their work together. An agent alone in a linked worktree answers for its own.
+if (subagent) {
+  const linked = git(root, ['rev-parse', '--absolute-git-dir']).out !== git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out;
+  if (!linked || existsSync(baselineFile) || READ_ONLY_AGENTS.includes(payload.agent_type)) process.exit(0);
+  const branch = currentBranch(root);
+  // Work here is an uncommitted change, or a commit no other branch has.
+  const others = branch ? [`--exclude=${branch}`, '--branches', `--exclude=*/${branch}`, '--remotes'] : ['--branches', '--remotes'];
+  const own = git(root, ['rev-list', '--max-count=1', 'HEAD', '--not', ...others]).out;
+  if (!own && git(root, ['status', '--porcelain']).out === '') process.exit(0);
+}
+
 // --- gate 1: did this session change anything? ---------------------------------------------
 const stamp = fingerprint(root);
-if (stamp && existsSync(baselineFile)) {
+if (subagent) {
+  // Judged above.
+} else if (stamp && existsSync(baselineFile)) {
   if (readFileSync(baselineFile, 'utf8').trim() === stamp) process.exit(0);
 } else if (stamp && git(root, ['status', '--porcelain']).out === '') {
   // No baseline (the hook was installed mid-session): fall back to "is the tree dirty".
@@ -115,42 +141,22 @@ const accepted = tier === 'full' ? ['full'] : tier === 'fast' ? ['full', 'fast']
 if (stamp && coveringPass(root, stamp, config.verify.docsOnly, matchesAny, accepted)) process.exit(0);
 
 // --- gate 3: one verify per worktree at a time ---------------------------------------------
-const lock = join(state, 'verify.lock');
-function takeLock() {
-  try {
-    mkdirSync(lock);
-  } catch {
-    return false;
-  }
-  writeFileSync(join(lock, 'pid'), String(process.pid));
-  return true;
+if (!takeVerifyLock(root).ok) {
+  say(`verify: DID NOT RUN, another verify is already running in this worktree. ${UNVERIFIED}`);
+  process.exit(0);
 }
-function holderAlive() {
-  try {
-    process.kill(Number(readFileSync(join(lock, 'pid'), 'utf8')), 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-if (!takeLock()) {
-  if (holderAlive()) {
-    say(`verify: DID NOT RUN, another verify is already running in this worktree. ${UNVERIFIED}`);
-    process.exit(0);
-  }
-  rmSync(lock, { recursive: true, force: true });
-  if (!takeLock()) process.exit(0);
-}
-process.on('exit', () => rmSync(lock, { recursive: true, force: true }));
 
 // --- the gate itself -----------------------------------------------------------------------
+const runStarted = Date.now();
 const run = spawnSync(process.execPath, [VERIFY, ...(tier === 'full' ? [] : [`--${tier}`])], {
   cwd: root,
   encoding: 'utf8',
   maxBuffer: 256 * 1024 * 1024,
+  // This process holds the lock; verify is its child.
+  env: { ...process.env, HARNESS_LOCK_HELD: String(process.pid) },
 });
 const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
-const log = join(sessions, `${session}.log`);
+const log = join(sessions, `${runId}.log`);
 writeFileSync(log, output);
 
 if (run.status === 0) {
@@ -170,9 +176,15 @@ if (attempts >= maxAttempts) {
 writeFileSync(attemptsFile, String(attempts + 1));
 const failedLine = output.split('\n').find((line) => /: FAILED/.test(line) && !/^verify \(/.test(line)) ?? 'verify failed';
 logDecision(root, { source: 'stop', decision: 'blocked', reason: failedLine });
-const tail = output.trimEnd().split('\n').slice(-80).join('\n');
+// The failing step's block (its failing tests by name) when verify wrote one this run;
+// otherwise the end of the log.
+const failureFile = join(state, 'last-failure');
+const fresh = existsSync(failureFile) && statSync(failureFile).mtimeMs >= runStarted - 1000;
+const tail = fresh ? readFileSync(failureFile, 'utf8').trimEnd() : output.trimEnd().split('\n').slice(-80).join('\n');
+// A new worktree has no node_modules, so a step may fail before it checks anything.
+const bare = existsSync(join(root, 'package.json')) && !existsSync(join(root, 'node_modules')) ? `If a command or a package is missing below, install the dependencies in ${root} first: it has no node_modules. ` : '';
 console.error(
-  `verify: FAILED (attempt ${attempts + 1}/${maxAttempts}). The work is not done. ` +
+  `verify: FAILED (attempt ${attempts + 1}/${maxAttempts}). The work is not done. ${bare}` +
     `Read the failure, fix the cause, and finish again. Never skip a test or lower a baseline to get past it. ` +
     `Full log: ${log}\n\n${tail}`,
 );

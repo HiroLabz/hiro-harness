@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { BRANCH, commitAll, git, harness, hook, project, readJson, scratch, writeJson } from './support.mjs';
 
 const REPORT = '## Criteria\n- A thing exists: PASS\n## Old behavior\nbase: cat a.txt gave no such file\n## New behavior\nhead: cat a.txt gave one\n## Findings\nNone\n';
-const BODY = 'Closes ABC-123\n\n## Acceptance criteria\n\n- [x] A thing exists — added one, saw a.txt hold "one"\n\n## Screenshots\n\nNot applicable: no page\n\n## AI review\n\nNo findings.\n';
+const BODY = 'Closes ABC-123\n\n## Acceptance criteria\n\n- [x] A thing exists — added one, saw a.txt hold "one"\n\n## Screenshots\n\nNot applicable: no page\n\n## Blast radius\n\nNone: one new text file nothing reads\n\n## AI review\n\nNo findings.\n';
 
 function ready() {
   const cwd = project();

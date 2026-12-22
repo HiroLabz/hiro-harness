@@ -60,6 +60,19 @@ function executable(path) {
 function hooksPathCheck(root, configured) {
   const value = run(root, 'git', ['config', '--get', 'core.hooksPath']).out;
   if (configured === 'none') return { ok: true, message: 'git hooks are switched off in harness.config.json ("hooks": "none")' };
+  if (configured === 'lefthook') {
+    const file = ['lefthook.yml', 'lefthook.yaml', '.lefthook.yml'].find((name) => existsSync(join(root, name)));
+    if (!file) return { ok: false, message: 'harness.config.json says lefthook runs the git hooks, but there is no lefthook.yml', fix: 'hiro-harness init --hooks lefthook' };
+    const text = readFileSync(join(root, file), 'utf8');
+    const absent = GIT_HOOKS.filter((hook) => !text.includes(`${HOOKS_PATH}/${hook}`));
+    if (absent.length > 0) return { ok: false, message: `${file} does not call the harness's ${absent.join(', ')}`, fix: 'add them as hiro-harness/templates/lefthook.yml shows' };
+    if (value) return { ok: false, message: `core.hooksPath is "${value}", which hides lefthook's hooks`, fix: 'git config --unset core.hooksPath, then pnpm exec lefthook install' };
+    const hook = run(root, 'git', ['rev-parse', '--git-path', 'hooks/pre-commit']).out;
+    const installed = hook && existsSync(join(root, hook)) && readFileSync(join(root, hook), 'utf8').includes('lefthook');
+    return installed
+      ? { ok: true, message: `lefthook runs the harness's git hooks (${file})` }
+      : { ok: false, message: 'lefthook has not installed the git hooks in this checkout, so no hook runs', fix: 'pnpm exec lefthook install' };
+  }
   if (configured === 'integrate') {
     const lefthookFile = ['lefthook.yml', 'lefthook.yaml', '.lefthook.yml'].find((name) => existsSync(join(root, name)));
     if (lefthookFile && !existsSync(join(root, '.husky'))) {

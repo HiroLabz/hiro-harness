@@ -65,11 +65,40 @@ export const DEFAULTS = {
   // A pull request needs a verdict from an agent that did not write the change. `init`
   // turns it on for new projects.
   review: { independentVerdict: false },
-  // githooks: core.hooksPath is .githooks. integrate: husky/lefthook call the shims.
+  // githooks: core.hooksPath is .githooks. lefthook: lefthook.yml calls the shims (init
+  // writes it). integrate: husky or the project's own hooks folder calls the shims.
   // none: no git hooks (CI still holds the rules).
   hooks: 'githooks',
   // Rules on the lines a branch adds, so adopting them never fails on old code.
-  checks: { comments: true },
+  // featureMap: the verify-app recipes are indexed, complete, and name files that exist.
+  // retries: no retry in a test runner's config, a test, a script or a verify step.
+  // markers: "added" judges TODO, FIXME, XXX and HACK on added lines (with the comments
+  // rule); "all" in every source file.
+  // maxLines: off, a number, or { limit, ignore }: no source file over that many lines of
+  // code. The files over it at adoption are listed in the baseline and may only shrink.
+  // migrations: a glob (or a list) for the migration files: one on the base branch is never
+  // edited, and a new one sorts after all of them.
+  checks: { comments: true, featureMap: true, retries: true, markers: 'added', maxLines: null, migrations: null },
+  // The ratchet's figures beyond the test counts, each off by default (src/lib/figures.mjs):
+  // suppressions (true or { ignore }), coverage (true: from coverage.report, fast and full
+  // tiers), budgets (true or { paths, ignore, maxFunctionLines, maxParams }: needs the
+  // project's typescript), duplication (true or { paths, ignore, minTokens }: needs jscpd).
+  ratchet: {},
+  // Opt-in: with require on, a feat or fix branch that changes a file a recipe names
+  // updates that recipe (files matching `ignore` excepted), and a new file matching
+  // `screens` (globs: the app's pages or routes) is named by a recipe. `dir` moves the map
+  // (default .claude/skills/verify-app/features).
+  featureMap: { require: false, screens: [], ignore: [] },
+  // Opt-in: with `file` set (e.g. "CHANGELOG.md"), a branch with a feat or fix commit adds
+  // an entry naming its issue under "## [Unreleased]" (Keep a Changelog).
+  changelog: { file: null },
+  // Opt-in: with requireTestSteps on, `pr` refuses a feat or fix branch whose body has no
+  // numbered "## Test steps".
+  pr: { requireTestSteps: false },
+  // The other repositories that read what this one writes (a web app that calls this API,
+  // a worker that reads its payloads), as { name, path } with path relative to this root.
+  // `hiro-harness blast-radius` searches them for what a change removed or renamed.
+  related: [],
   // Opt-in: every added statement and branch must run under the tests. The test steps
   // write the istanbul JSON report.
   coverage: { changedLines: false, report: 'coverage/coverage-final.json' },
@@ -80,8 +109,12 @@ export const DEFAULTS = {
     fullRunTriggers: ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb', 'tsconfig*.json', '*.config.{js,mjs,cjs,ts,mts,cts}', '.env*', 'harness.config.json', '.nvmrc', '.node-version', 'pyproject.toml', 'uv.lock', '.python-version', 'conftest.py', 'poetry.lock', 'requirements*.txt', 'pubspec.yaml', 'pubspec.lock', 'analysis_options.yaml', 'composer.json', 'composer.lock', 'phpunit.xml', 'phpunit.xml.dist', 'phpstan.neon', 'phpstan.neon.dist', 'pint.json'],
     // A change only to these runs no step, and keeps an earlier pass.
     docsOnly: ['*.md', '*.mdx', 'docs/**'],
-    // The git pre-commit hook runs `verify --staged`.
+    // The git pre-commit hook runs `verify --staged` (true), nothing (false), or "changed":
+    // the changed tier whenever the working tree is exactly what is committed, reusing a pass
+    // on that tree, and the staged tier when the commit carries only part of the work.
     preCommit: true,
+    // The git pre-push hook runs the changed tier on what is pushed, reusing a pass.
+    prePush: false,
   },
   // changed: verify what this branch changed when the agent finishes. full: the whole gate.
   // fast: the whole gate minus the full-tier steps. off: CI and the git hooks only.

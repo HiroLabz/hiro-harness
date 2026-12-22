@@ -9,7 +9,7 @@ import { DEFAULTS } from '../src/lib/config.mjs';
 import { branchProblem, commitProblems, headerProblems, issueIdFromBranch } from '../src/lib/rules.mjs';
 import { parseCommands } from '../src/lib/shell.mjs';
 import { unexplainedSkips } from '../src/lib/tests-scan.mjs';
-import { BRANCH, REPO, addPackage, commitAll, ghStub, git, harness, hook, project, readJson, run, writeJson } from './support.mjs';
+import { BRANCH, REPO, addPackage, commitAll, ghStub, git, harness, hook, project, read, readJson, run, writeJson } from './support.mjs';
 
 // --- reading shell commands --------------------------------------------------------------------
 
@@ -134,6 +134,29 @@ test('init refreshes its own skills and keeps what the project wrote', () => {
   assert.match(again.stdout, /already has its own "maintain-docs" skill/);
 });
 
+test('init keeps one copy of the blast-radius, correct and feature-map methods, and the feature map once', () => {
+  const cwd = project();
+  const methods = '.claude/skills/engineering/methods';
+  for (const name of ['blast-radius', 'correct', 'maintain-verification-skill']) {
+    assert.doesNotMatch(read(cwd, `${methods}/${name}.md`), /\{\{[A-Z_]+\}\}/, `${name} has no unfilled placeholder`);
+    assert.match(read(cwd, '.claude/skills/engineering/SKILL.md'), new RegExp(`\`${name}\\.md\``), `${name} is in the method table`);
+  }
+  for (const skill of ['blast-radius', 'correct', 'maintain-feature-map']) assert.ok(!existsSync(join(cwd, `.claude/skills/${skill}`)), `${skill} is not a second copy`);
+  assert.match(read(cwd, `${methods}/blast-radius.md`), /`pnpm run pr` refuses an empty section/);
+  assert.match(read(cwd, '.claude/skills/verify-app/features/README.md'), /## What proves it worked/);
+  assert.match(read(cwd, '.github/pull_request_template.md'), /^## Blast radius$/m);
+  assert.match(read(cwd, 'CLAUDE.md'), /methods\/blast-radius\.md/);
+
+  writeFileSync(join(cwd, '.claude/skills/verify-app/features/README.md'), '# Feature map\n\n- [Sign in](sign-in.md)\n');
+  writeFileSync(join(cwd, '.github/pull_request_template.md'), '## Acceptance criteria\n\n## Screenshots\n\n## Affected boundaries\n\n## AI review\n');
+  const again = harness(cwd, 'init');
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(read(cwd, '.claude/skills/verify-app/features/README.md'), '# Feature map\n\n- [Sign in](sign-in.md)\n');
+  assert.match(again.stdout, /rename "## Affected boundaries" to "## Blast radius"/);
+  writeFileSync(join(cwd, '.github/pull_request_template.md'), '## Acceptance criteria\n\n## Screenshots\n\n## AI review\n');
+  assert.match(harness(cwd, 'init').stdout, /needs these sections in a PR body: "## Blast radius"/);
+});
+
 test('a dry run reports what would change and writes nothing', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'harness-test-'));
   writeJson(cwd, 'package.json', { name: 'demo', private: true });
@@ -230,6 +253,62 @@ test('the Bash guard refuses what steps around the workflow', () => {
     const result = hook(cwd, 'bash-guard', { tool_input: { command } });
     assert.equal(result.status, 2, `should refuse: ${command}`);
     assert.match(result.stderr, reason, command);
+  }
+});
+
+test('the Bash guard sees through shell keywords, wrappers, abbreviations and other routes to the hooks', () => {
+  const cwd = project();
+  const refused = [
+    ['if git commit --no-verify -m x; then echo ok; fi', /--no-verify/],
+    ['! git push --no-verify origin HEAD', /--no-verify/],
+    ['{ git commit --no-verify -m x; }', /--no-verify/],
+    ['while true; do git commit -n -m x; done', /--no-verify/],
+    ['timeout 60 git commit --no-verify -m x', /--no-verify/],
+    ['nice -n 5 git push --no-verify', /--no-verify/],
+    ['echo x | xargs git commit --no-verify -m', /--no-verify/],
+    ["bash -ec 'git commit --no-verify -m x'", /--no-verify/],
+    ["sh -xc 'git push --no-verify'", /--no-verify/],
+    ['git commit --no-verif -m x', /--no-verify/],
+    ['git push --no-ver origin HEAD', /--no-verify/],
+    ['git merge --no-verify feature/ABC-1-x', /--no-verify/],
+    ['git config --unset-all core.hooksPath', /core\.hooksPath/],
+    ['git config unset core.hooksPath', /core\.hooksPath/],
+    ['git config --remove-section core', /core\.hooksPath/],
+    ['git --config-env=core.hooksPath=HOOKS commit -m x', /core\.hooksPath/],
+    ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x', /core\.hooksPath/],
+    ["echo '{}' > harness.baseline.json", /harness\.baseline\.json is written by/],
+    ['echo "{}" | tee harness.baseline.json', /harness\.baseline\.json is written by/],
+    ['cp /tmp/b.json harness.baseline.json', /harness\.baseline\.json is written by/],
+    ["sed -i '' 's/a/b/' harness.baseline.json", /harness\.baseline\.json is written by/],
+    ['echo abc > .git/harness/last-pass', /verify record by hand/],
+    ['printf x >> "$(git rev-parse --git-dir)/harness/last-changed-pass"', /verify record by hand/],
+    ['rm -rf .githooks', /\.githooks/],
+    ['chmod -x .githooks/pre-commit', /\.githooks/],
+  ];
+  for (const [command, reason] of refused) {
+    const result = hook(cwd, 'bash-guard', { tool_input: { command } });
+    assert.equal(result.status, 2, `should refuse: ${command}`);
+    assert.match(result.stderr, reason, command);
+  }
+  const allowed = [
+    'grep -- --no-verify README.md',
+    'git log --grep=no-verify',
+    'cat harness.baseline.json',
+    'git diff harness.baseline.json',
+    'ls .githooks',
+    'cat .git/harness/last-pass',
+    'git config --get core.hooksPath',
+    'git config --list',
+    'timeout 600 pnpm run verify',
+    'if git diff --quiet; then echo clean; fi',
+    'git commit -m "docs: never echo > harness.baseline.json or rm .githooks"',
+    'git merge --no-ff feature/ABC-1-x',
+    'git log --no-walk HEAD',
+    'pnpm test 2>&1 > /tmp/out.txt',
+  ];
+  for (const command of allowed) {
+    const result = hook(cwd, 'bash-guard', { tool_input: { command } });
+    assert.equal(result.status, 0, `should allow: ${command}\n${result.stderr}`);
   }
 });
 
@@ -449,6 +528,35 @@ test('the Stop hook: silent when nothing changed, blocks on red, passes on green
   assert.equal(again.stdout, '', 'a tree that already passed is not verified twice');
 });
 
+test('the Stop hook hands the agent the failing tests by name, not the log tail', () => {
+  const cwd = project();
+  const session = { session_id: 's-names' };
+  hook(cwd, 'session-start', session);
+  const output = [' ✓ test/a.test.ts (40 tests) 90ms', ' FAIL  test/b.test.ts > saves a draft', 'Error: expected 201, got 500', '      Tests  1 failed | 40 passed (41)', ''].join('\n');
+  writeFileSync(join(cwd, 'check.mjs'), `process.stdout.write(${JSON.stringify(output)});\nprocess.exit(1);\n`);
+  const red = hook(cwd, 'stop', session);
+  assert.equal(red.status, 2);
+  assert.match(red.stderr, /check: FAILED \([\d.]+s\) `node check\.mjs`\n {2}1 failing test:\n {4}test\/b\.test\.ts > saves a draft/);
+  assert.match(red.stderr, /Full log: /);
+  assert.doesNotMatch(red.stderr, /test\/a\.test\.ts \(40 tests\)/, 'the passing lines stay in the log');
+});
+
+test('verify takes the checkout lock: a second run waits its turn, a dead holder is replaced', () => {
+  const cwd = project();
+  const gitDir = git(cwd, 'rev-parse', '--absolute-git-dir').stdout.trim();
+  const lock = join(gitDir, 'harness/verify.lock');
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, 'pid'), String(process.pid));
+  const busy = harness(cwd, 'verify', ['--changed']);
+  assert.equal(busy.status, 1);
+  assert.match(busy.stderr, new RegExp(`another verify is running in this checkout \\(pid ${process.pid}\\)\\. Wait for it, then run pnpm run verify:changed again`));
+  assert.equal(harness(cwd, 'verify', ['--staged']).status, 0, 'the pre-commit tier never waits on the lock');
+
+  writeFileSync(join(lock, 'pid'), '999999');
+  assert.equal(harness(cwd, 'verify', ['--changed']).status, 0, 'a lock whose holder died is taken over');
+  assert.equal(existsSync(lock), false, 'the run releases the lock');
+});
+
 test('the Stop hook stops blocking after two failures, until a person replies', () => {
   const cwd = project();
   const session = { session_id: 's2' };
@@ -505,6 +613,10 @@ Members can add a thing.
 
 - \`test-results/screenshots/ABC-123/thing-added.png\`: the new thing in the list
 
+## Blast radius
+
+Safe because: the new column is nullable and nothing reads it yet — \`rg things.note\` finds only this PR's form
+
 ## AI review
 
 No findings.
@@ -556,6 +668,43 @@ test('pr refuses until a full verify passed the pushed, clean tree, then attache
     [BODY.replace(/## Screenshots[\s\S]*?## AI review/, '## AI review'), 'feat: add a thing', /"## Screenshots" section lists no image/],
     [BODY.replace('thing-added.png', 'never-captured.png'), 'feat: add a thing', /not in this checkout: test-results\/screenshots\/ABC-123\/never-captured\.png/],
   ];
+  const blastCases = [
+    [BODY.replace(/## Blast radius\n\n.*\n\n/, ''), /needs a "## Blast radius" section/],
+    [BODY.replace(/(## Blast radius\n\n).*\n/, '$1<!-- the one fact -->\n'), /"## Blast radius" section is empty/],
+    [BODY.replace(/(## Blast radius\n\n).*\n/, '$1Safe because: <the one fact> — <how>\n'), /needs a "Safe because: /],
+    [BODY.replace(/(## Blast radius\n\n).*\n/, '$1It touches the things table.\n'), /needs a "Safe because: /],
+    // The fact is on the label's own line: an empty label doesn't borrow the next line.
+    [BODY.replace(/(## Blast radius\n\n).*\n/, '$1Safe because:\n\n- Risk: the export job reads this column and breaks\n'), /needs a "Safe because: /],
+    [BODY.replace(/(## Blast radius\n\n).*\n/, '$1None:\nnothing was checked at all\n'), /needs a "Safe because: /],
+    [BODY.replace(/(## Blast radius\n\n).*\n/, '$1Safe because: <the one fact> — unproven\n'), /needs a "Safe because: /],
+    [BODY.replace(/(## Blast radius\n\n).*\n/, '$1Safe because: .........\n'), /needs a "Safe because: /],
+    [BODY.replace('## Blast radius', '## Affected boundaries').replace(/Safe because: .*/, '<!-- what it touches -->'), /"## Affected boundaries" section is empty/],
+  ];
+  for (const [body, reason] of blastCases) {
+    const result = harness(cwd, 'pr', prArgs(cwd, body));
+    assert.equal(result.status, 1, `should refuse (${reason}):\n${body}`);
+    assert.match(result.stderr, reason);
+  }
+  for (const answer of ['None: a copy change on one page', 'None — a copy change on one page', '**Safe because:** the column is nullable — unproven', '- Safe because: nothing reads the column yet — `rg note` finds only the form']) {
+    const passed = harness(cwd, 'pr', prArgs(cwd, BODY.replace(/(## Blast radius\n\n).*\n/, `$1${answer}\n`)));
+    assert.equal(passed.status, 0, `${answer}\n${passed.stderr}`);
+  }
+  // A fact with no proof, or one marked unproven, passes with a note naming what is missing.
+  const noProof = harness(cwd, 'pr', prArgs(cwd, BODY.replace(/(## Blast radius\n\n).*\n/, '$1Safe because: nothing reads the column yet\n')));
+  assert.equal(noProof.status, 0, noProof.stderr);
+  assert.match(noProof.stderr, /Note: The "Safe because" line gives no proof/);
+  const unproven = harness(cwd, 'pr', prArgs(cwd, BODY.replace(/(## Blast radius\n\n).*\n/, '$1Safe because: nothing reads the column yet — unproven\n')));
+  assert.match(unproven.stderr, /Note: The blast radius is unproven/);
+  assert.doesNotMatch(harness(cwd, 'pr', prArgs(cwd, BODY)).stderr, /Note:/);
+  // CRLF bodies, as a Windows editor saves them.
+  assert.equal(harness(cwd, 'pr', prArgs(cwd, BODY.replaceAll('\n', '\r\n'))).status, 0);
+  // A template from before 0.5.0: the old heading passes on any answer, "None" included, as
+  // its comment said, with a note to rename it.
+  for (const answer of ['The things table.', 'None']) {
+    const legacy = harness(cwd, 'pr', prArgs(cwd, BODY.replace('## Blast radius', '## Affected boundaries').replace(/Safe because: .*/, answer)));
+    assert.equal(legacy.status, 0, `${answer}\n${legacy.stderr}`);
+    assert.match(legacy.stderr, /Note: .*"## Affected boundaries".*"## Blast radius"/);
+  }
   const unseen = BODY.replace(/- `test-results.*\n/, 'Not applicable: only the API route changed\n');
   assert.equal(harness(cwd, 'pr', prArgs(cwd, unseen)).status, 0, 'a change nobody can see says so');
   for (const [body, title, reason] of cases) {
@@ -624,4 +773,36 @@ test('pr --update replaces the Verification section with the new proof', () => {
   assert.doesNotMatch(body, /old proof/);
   assert.match(body, /^A thing\.$/m);
   assert.match(body, new RegExp(git(cwd, 'rev-parse', 'HEAD').stdout.trim()));
+});
+
+test('the Bash guard: the routes the review found', () => {
+  const cwd = project();
+  const refused = [
+    ['git config --unset-a core.hooksPath', /core\.hooksPath/],
+    ['git config --remove-sec core', /core\.hooksPath/],
+    ['git config --edit', /core\.hooksPath/],
+    ['echo x >& harness.baseline.json', /harness\.baseline\.json is written by/],
+    ["sed --in-place=.bak 's/a/b/' harness.baseline.json", /harness\.baseline\.json is written by/],
+    ['cp -t .githooks evil', /\.githooks/],
+    ['LEFTHOOK=0 git commit -m x', /LEFTHOOK/],
+    ['LEFTHOOK_EXCLUDE=verify git commit -m x', /LEFTHOOK/],
+    ['pnpm exec lefthook uninstall', /lefthook/],
+  ];
+  for (const [command, reason] of refused) {
+    const result = hook(cwd, 'bash-guard', { tool_input: { command } });
+    assert.equal(result.status, 2, `should refuse: ${command}`);
+    assert.match(result.stderr, reason, command);
+  }
+  const allowed = [
+    'git commit -am "docs: --no-verify is refused"',
+    "perl -Mstrict -ne 'print' .githooks/pre-commit",
+    'rm -rf node_modules/.cache/harness/last-run',
+    'git config core.hooksPath --show-origin',
+    'echo x >&2',
+    'pnpm exec lefthook run pre-commit',
+  ];
+  for (const command of allowed) {
+    const result = hook(cwd, 'bash-guard', { tool_input: { command } });
+    assert.equal(result.status, 0, `should allow: ${command}\n${result.stderr}`);
+  }
 });

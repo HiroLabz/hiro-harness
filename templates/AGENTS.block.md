@@ -16,7 +16,7 @@ instead: run that. Never work around a refusal.
 | 3. Plan | In plan mode, on the issue's own branch and worktree. Say which files change, the test you'll write first, and how you'll show each criterion in the running app. Wait for the plan to be read. | The person reading it |
 | 4. Implement | A failing test first, then the code that passes it. Stay inside the issue's scope. | Types, lint, the guards |
 | 5. Verify | `{{VERIFY_CHANGED}}` exits 0, and you have shown each acceptance criterion working in the running app.{{BROWSER_STEP}} | The Stop hook runs it whenever you try to finish; CI runs the full gate |
-| 6. PR and close | AI review, then a verdict from an agent that did not write the change, then `{{PR}}`. Then link the PR on the ClickUp task, move the issue, add a one-line summary. | The `pr` script, then CI |
+| 6. PR and close | AI review and the blast radius (`{{EXEC}} hiro-harness blast-radius`: what this could break outside its diff, and the one fact it is safe because of), then a verdict from an agent that did not write the change, then `{{PR}}`. Then link the PR on the ClickUp task, move the task, add a one-line summary. | The `pr` script, then CI |
 
 A red verify always goes back to step 4. Nothing leaves step 5 red.
 
@@ -79,6 +79,23 @@ you changed. A change to a lockfile, a `package.json`, a tsconfig or another tri
 makes it a full run, and a change only to docs runs no step. CI runs the full gate, and CI
 is the authority: red in CI is not done, whatever happened locally.
 
+When the project turns them on in `harness.config.json`, verify also holds the feature map
+and the changelog to the branch:
+
+- **Feature recipes** (`featureMap.require`). On a branch with a `feat` or `fix` commit,
+  change a file a recipe in `.claude/skills/verify-app/features/` names, and that recipe
+  changes too: drive it again, then update its steps or what proves it worked. Files
+  matching `featureMap.ignore` (unit tests) don't count. On any branch, a new screen or
+  route (`featureMap.screens`) gets a recipe, or a line in the recipe of the feature it
+  belongs to.
+- **Changelog** (`changelog.file`). A branch with a `feat` or `fix` commit adds a line under
+  `## [Unreleased]`, under `### Added` or `### Fixed`, written for the people who use the app
+  and ending with the issue id: `- Members in Perth see their own date (CU-86abc123)`.
+
+With `pr.requireTestSteps` on, the pull request of a `feat` or `fix` branch has a
+`## Test steps` section: numbered steps a person can follow in the running app, from the
+recipes the branch changed.
+
 Test counts are compared with the base branch: a branch may add tests, never lose them.
 There is nothing to commit for it. On the lines a branch adds, no `TODO`, `FIXME`, `XXX`
 or `HACK` comment and no comment that switches a check off (`istanbul ignore`,
@@ -107,6 +124,20 @@ Fast checks (types, lint, unit tests) say the code is well formed. Only the runn
 says the feature works. For every acceptance criterion, drive the app the way a user
 would and confirm what it left behind: the database row, the file, the email.
 
+### Flaky tests
+
+A test that fails and then passes on the same code is a failing test.
+
+- Never add a retry, raise a timeout, or re-run until green to get past it. verify refuses
+  retries in the runners, the tests and the scripts.
+- Find the cause: a race, a fixture two tests share, a clock, a timeout too tight for a
+  loaded machine. Fix that, and show the test failing before the fix when you can.
+- If it can't be fixed in this change, open an issue with the test's name, the output and
+  what the machine was doing, and say so in the pull request. A skip still needs a person's
+  `// harness-allow: <reason>` naming that issue.
+
+Deferred work lives in the issue tracker, never in a TODO or a doc.
+
 {{BROWSER_RULE}}### Escalation
 
 The spec gate in step 2 stops you: an issue with no checkable outcome goes back to a
@@ -123,6 +154,10 @@ Other agents and people work in this repository at the same time, each in their 
 worktree.
 
 - Stay in your own worktree. Never edit, reset, or clean another one.
+- When you hand work to several agents, commit first (their worktrees start from your last
+  commit), give each one that writes its own worktree and its own files, then merge their
+  branches into yours and verify the combined result yourself: each piece passing alone says nothing about
+  them together.
 - Stage paths by name: never `git add -A`, `git add .` or `git commit -a`, which sweep up
   another session's files.
 - Commit a lockfile only when the change means to move dependencies.
@@ -138,10 +173,14 @@ fits:
 2. A lint or import-boundary rule that fails the build
 3. A hook that refuses the action and names the right one
 4. A ratchet or budget that stops it getting worse
-5. A line in this file, only for a rule no tool can check
+5. A line in this file, only for a rule no tool can check, naming the issue where the
+   mistake happened so the next person knows why it is there
 
 `{{EXEC}} hiro-harness report` lists what the hooks refused in this checkout, with the
-repeats first.
+repeats first, the reverts and fix-ups in git, and the rules only a reviewer checks. Prove
+a new check by running it on the real past mistake: it must fail, and its message must name
+the fix. Keep one table of the project's rules and what enforces each
+one; a rule in it that nothing enforces, and that was broken again, is a repeat.
 
 ### Done means
 

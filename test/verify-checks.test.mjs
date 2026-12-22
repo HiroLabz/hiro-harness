@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { commitAll, git, harness, hook, project, readJson, writeJson } from './support.mjs';
+import { CLI, commitAll, git, harness, hook, project, readJson, run, writeJson } from './support.mjs';
 
 
 // A project whose one verify step writes an istanbul report saying which statements of
@@ -74,6 +74,65 @@ test('a TODO on an added line fails; one already on the base does not', () => {
   assert.equal(harness(cwd, 'verify', ['--changed']).status, 0);
 });
 
+// --- retries -------------------------------------------------------------------------------
+
+test('a retry anywhere fails verify: runner config, a test, a script, a verify step', () => {
+  const cwd = project();
+  mkdirSync(join(cwd, 'src'));
+  writeFileSync(join(cwd, 'playwright.config.ts'), 'export default {\n  retries: 0,\n  workers: 1,\n};\n');
+  writeFileSync(join(cwd, 'src/a.test.ts'), "test('a', () => {});\n// a comment about retries: 2 is not an option\n");
+  commitAll(cwd, 'test: add a');
+  assert.equal(harness(cwd, 'verify').status, 0, 'retries: 0 and a mention in a comment pass');
+
+  const cases = [
+    ['playwright.config.ts', 'export default {\n  retries: process.env.CI ? 2 : 0,\n};\n', /playwright\.config\.ts:2 +retries: process\.env\.CI \? 2 : 0/],
+    ['vitest.config.ts', 'export default { test: { retry: 1 } };\n', /vitest\.config\.ts:1/],
+    ['vitest.e2e.config.mts', 'export default { test: {\n  retry: 3,\n} };\n', /vitest\.e2e\.config\.mts:2/],
+    ['src/b.test.ts', "test('b', { retry: 3 }, () => {});\n", /src\/b\.test\.ts:1/],
+    ['src/c.spec.ts', "test.describe.configure({ retries: 2 });\n", /src\/c\.spec\.ts:1/],
+  ];
+  for (const [file, source, where] of cases) {
+    const before = existsSync(join(cwd, file)) ? readFileSync(join(cwd, file), 'utf8') : null;
+    writeFileSync(join(cwd, file), source);
+    const result = harness(cwd, 'verify', ['--changed']);
+    assert.equal(result.status, 1, `should fail: ${file}`);
+    assert.match(result.stderr, /retries: FAILED/);
+    assert.match(result.stderr, where);
+    assert.match(result.stderr, /A test that passes on a retry is a failing test/);
+    if (before === null) rmSync(join(cwd, file));
+    else writeFileSync(join(cwd, file), before);
+  }
+
+  const pkg = readJson(cwd, 'package.json');
+  writeJson(cwd, 'package.json', { ...pkg, scripts: { ...pkg.scripts, e2e: 'playwright test --retries=2' } });
+  assert.match(harness(cwd, 'verify', ['--changed']).stderr, /package\.json: .*--retries=2/);
+  writeJson(cwd, 'package.json', pkg);
+
+  const config = readJson(cwd, 'harness.config.json');
+  writeJson(cwd, 'harness.config.json', { ...config, verify: { ...config.verify, steps: [{ name: 'check', run: 'vitest run --retry 1' }] } });
+  assert.match(harness(cwd, 'verify', ['--changed']).stderr, /harness\.config\.json: .*--retry 1/);
+  writeJson(cwd, 'harness.config.json', config);
+
+  writeFileSync(join(cwd, 'src/b.test.ts'), "// harness-allow: the vendor sandbox drops one call in ten, ABC-9\ntest('b', { retry: 1 }, () => {});\n");
+  assert.equal(harness(cwd, 'verify', ['--changed']).status, 0, 'a recorded reason lets it stay');
+});
+
+test('checks.retries false turns the retry check off', () => {
+  const cwd = project();
+  writeFileSync(join(cwd, 'playwright.config.ts'), 'export default { retries: 2 };\n');
+  const config = readJson(cwd, 'harness.config.json');
+  writeJson(cwd, 'harness.config.json', { ...config, checks: { ...config.checks, retries: false } });
+  assert.equal(harness(cwd, 'verify', ['--changed']).status, 0);
+});
+
+test('the staged tier refuses a commit that adds a retry', () => {
+  const cwd = project();
+  writeFileSync(join(cwd, 'vitest.config.ts'), 'export default { test: { retry: 2 } };\n');
+  const refused = commitAll(cwd, 'test: retry');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /retries: FAILED/);
+});
+
 test('the staged tier checks comments in what the commit carries', () => {
   const cwd = project();
   mkdirSync(join(cwd, 'src'));
@@ -125,4 +184,115 @@ test('coverage is not judged when no test step ran in the changed tier', () => {
   const result = harness(cwd, 'verify', ['--changed']);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /changed-line coverage: skipped \(no step ran\)/);
+});
+
+// --- the failure block, and a step that ran nothing ------------------------------------------
+
+// A project whose one step prints `output` and exits with `status`, like a test runner.
+function withStep(output, { status = 0, step = {} } = {}) {
+  const cwd = project();
+  writeFileSync(join(cwd, 'runner.mjs'), `process.stdout.write(${JSON.stringify(output)});\nprocess.exit(${status});\n`);
+  const config = readJson(cwd, 'harness.config.json');
+  config.verify.steps = [{ name: 'test', run: 'node runner.mjs', ...step }];
+  writeJson(cwd, 'harness.config.json', config);
+  commitAll(cwd, 'chore: runner');
+  return cwd;
+}
+
+const VITEST_FAILED = [
+  ' ✓ test/a.test.ts (3 tests) 20ms',
+  ' ❯ test/rate-limits.test.ts (9 tests | 2 failed) 10012ms',
+  '   × limit one draft to 120 a minute for each member 5001ms',
+  '   × are limited per email address 5003ms',
+  '',
+  '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯',
+  '',
+  ' FAIL  test/rate-limits.test.ts > rate limits > limit one draft to 120 a minute for each member',
+  'Error: Test timed out in 5000ms.',
+  ' FAIL  test/rate-limits.test.ts > rate limits > are limited per email address',
+  'Error: Test timed out in 5000ms.',
+  '',
+  ' Test Files  1 failed | 1 passed (2)',
+  '      Tests  2 failed | 10 passed (12)',
+  '',
+].join('\n');
+
+test('a failing test step is summed up in one block naming every failing test', () => {
+  const cwd = withStep(VITEST_FAILED, { status: 1 });
+  const result = harness(cwd, 'verify');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /test: FAILED \([\d.]+s\) `node runner\.mjs`\n {2}2 failing tests:\n {4}test\/rate-limits\.test\.ts > rate limits > limit one draft to 120 a minute for each member\n {4}test\/rate-limits\.test\.ts > rate limits > are limited per email address/);
+  const gitDir = git(cwd, 'rev-parse', '--absolute-git-dir').stdout.trim();
+  assert.match(readFileSync(join(gitDir, 'harness/last-failure'), 'utf8'), /2 failing tests:/);
+  assert.match(result.stdout, /Tests {2}2 failed/, 'the step output still reaches the terminal');
+});
+
+test('a Playwright failure names its tests too; output with no names ends with its last lines', () => {
+  const playwright = ['Running 3 tests using 1 worker', '  1) [android] › e2e/log.spec.ts:12:3 › logs an activity from a photo', '', '  1 failed', '    [android] › e2e/log.spec.ts:12:3 › logs an activity from a photo', '  2 passed (20s)', ''].join('\n');
+  const named = harness(withStep(playwright, { status: 1 }), 'verify');
+  assert.match(named.stderr, /1 failing test:\n {4}\[android\] › e2e\/log\.spec\.ts:12:3 › logs an activity from a photo/);
+
+  const plain = harness(withStep('compiling\nsrc/a.ts(3,1): error TS2304: Cannot find name x.\n', { status: 2 }), 'verify');
+  assert.match(plain.stderr, /test: FAILED .*\n {2}The last lines of its output:\ncompiling\nsrc\/a\.ts\(3,1\): error TS2304/);
+});
+
+test('a step that expects tests fails when it ran none, but its changed command only notes it', () => {
+  const none = 'No test files found, exiting with code 0\n';
+  const full = harness(withStep(none, { step: { expect: 'tests' } }), 'verify');
+  assert.equal(full.status, 1);
+  assert.match(full.stderr, /test: FAILED: the step ran no tests, so it proved nothing/);
+
+  const cwd = withStep(none, { step: { expect: 'tests', changed: 'node runner.mjs {files}' } });
+  // The runner's own commit changed harness.config.json, which would make --changed a full run.
+  git(cwd, 'branch', '-f', 'development', 'HEAD');
+  writeFileSync(join(cwd, 'notes.ts'), 'export const n = 1;\n');
+  const changed = harness(cwd, 'verify', ['--changed']);
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.match(changed.stdout, /test: PASSED \([\d.]+s; no test is related to the changed files\)/);
+
+  const ran = harness(withStep(' Test Files  1 passed (1)\n      Tests  3 passed (3)\n', { step: { expect: 'tests' } }), 'verify');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /test: PASSED \([\d.]+s; 3 tests\)/);
+
+  assert.equal(harness(withStep(none), 'verify').status, 0, 'a step without expect is unchanged');
+});
+
+// --- from the Fable review ---------------------------------------------------------------------
+
+test('piped verify keeps every line of a long step and its summary', () => {
+  const lines = Array.from({ length: 60000 }, (_, i) => `line ${i}`).join('\n');
+  const cwd = withStep(`${lines}\nLAST-STEP-LINE\n`, { status: 1 });
+  const piped = run(cwd, 'sh', ['-c', `node ${CLI} verify 2>&1 | tail -1`]);
+  assert.equal(piped.stdout.trim(), 'verify (full): FAILED');
+});
+
+test('a failing lint step is not reported as failing tests', () => {
+  const biome = 'src/a.ts:3:7 lint/correctness/noUnusedVariables\n\n  × This variable is unused.\n\n  × Formatter would have printed the following content:\n';
+  const result = harness(withStep(biome, { status: 1, step: { name: 'lint' } }), 'verify');
+  assert.doesNotMatch(result.stderr, /failing test/);
+  assert.match(result.stderr, /The last lines of its output:\nsrc\/a\.ts:3:7 lint/);
+});
+
+test('retries: test data and curl are not test retries', () => {
+  const cwd = project();
+  mkdirSync(join(cwd, 'src'));
+  writeFileSync(join(cwd, 'src/outbox.test.ts'), "test('a', () => {\n  const row = makeOutbox({ retries: 3 });\n  expect(row).toEqual({ retries: 2 });\n});\n");
+  writeFileSync(join(cwd, 'vite.config.ts'), "export default { server: { proxy: { '/api': { target: 'x', retry: true } } } };\n");
+  const pkg = readJson(cwd, 'package.json');
+  writeJson(cwd, 'package.json', { ...pkg, scripts: { ...pkg.scripts, wait: 'curl --retry 5 http://localhost/health' } });
+  const result = harness(cwd, 'verify', ['--changed']);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('the verify lock: an empty or unreadable pid is stale, and the message names the lock', () => {
+  const cwd = project();
+  const gitDir = git(cwd, 'rev-parse', '--absolute-git-dir').stdout.trim();
+  const lock = join(gitDir, 'harness/verify.lock');
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, 'pid'), '');
+  assert.equal(harness(cwd, 'verify', ['--changed']).status, 0, 'an empty pid file is a dead holder');
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, 'pid'), String(process.pid));
+  assert.match(harness(cwd, 'verify', ['--changed']).stderr, /verify\.lock/);
+  rmSync(lock, { recursive: true, force: true });
 });

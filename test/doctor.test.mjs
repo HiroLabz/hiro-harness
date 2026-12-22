@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { harness, local, project, readJson, scratch, writeJson } from './support.mjs';
+import { REPO, harness, local, project, readJson, scratch, writeJson } from './support.mjs';
 
 test('doctor reports every problem at once with its fix', () => {
   const cwd = project();
@@ -37,7 +37,9 @@ test('--help and --version', () => {
   const cwd = scratch();
   const version = local(cwd, '--version');
   assert.equal(version.status, 0);
-  assert.equal(version.stdout.trim(), '0.4.0');
+  // The version comes from package.json, so a release bump never needs a test edit.
+  assert.match(version.stdout.trim(), /^\d+\.\d+\.\d+$/);
+  assert.equal(version.stdout.trim(), readJson(REPO, 'package.json').version);
   const help = local(cwd, '--help');
   assert.equal(help.status, 0);
   assert.match(help.stdout, /install/);

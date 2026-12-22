@@ -2,7 +2,8 @@
 // The git hooks, run by git itself for a person and for any agent harness. The wrappers in
 // git-hooks/ call this with the hook's name.
 //
-//   pre-commit   no commits on a protected branch; the branch is <type>/<ISSUE-ID>-<slug>
+//   pre-commit   no commits on a protected branch; the branch is <type>/<ISSUE-ID>-<slug>, or
+//                one Claude Code made for an agent's worktree, which is never pushed
 //   commit-msg   the message follows the commit convention, and carries the issue id
 //                (added as a `Refs:` trailer from the branch name when it's missing)
 //   pre-push     no pushes to a protected branch that already exists on the remote, and no
@@ -16,8 +17,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../lib/config.mjs';
 import { logDecision } from '../lib/decisions.mjs';
-import { currentBranch, git, hasCommits, repoRoot } from '../lib/git.mjs';
-import { branchProblem, cleanMessage, commitProblems, findIssueId, isExemptHeader, isProtected, issueIdFromBranch } from '../lib/rules.mjs';
+import { currentBranch, git, hasCommits, repoRoot, withoutGitHookEnv } from '../lib/git.mjs';
+import { branchProblem, cleanMessage, commitProblems, findIssueId, isAgentBranch, isExemptHeader, isProtected, issueIdFromBranch } from '../lib/rules.mjs';
+
+const VERIFY = join(dirname(fileURLToPath(import.meta.url)), '..', 'verify.mjs');
 
 const [hook, ...hookArgs] = process.argv.slice(2);
 const root = repoRoot(process.cwd());
@@ -35,6 +38,12 @@ function midOperation() {
   return ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].some((name) => existsSync(join(dir, name)));
 }
 
+// The branch the main checkout is on: the task an agent's worktree works for.
+function sessionBranch() {
+  const first = git(root, ['worktree', 'list', '--porcelain']).out.split('\n\n')[0];
+  return /^branch refs\/heads\/(.+)$/m.exec(first)?.[1] ?? '';
+}
+
 function startBranchHint() {
   const { base, types } = config.branches;
   return `Start the issue's branch from ${base}: git switch -c ${types[0]}/<ISSUE-ID>-<short-slug> origin/${base}`;
@@ -47,17 +56,34 @@ if (hook === 'pre-commit') {
   if (isProtected(branch, config)) {
     refuse([`"${branch}" is a protected branch: it changes through pull requests, never a direct commit. ${startBranchHint()}`]);
   }
-  const problem = branchProblem(branch, config);
+  const problem = isAgentBranch(branch) ? null : branchProblem(branch, config);
   if (problem) refuse([`${problem} Rename it: git branch -m <new-name>`]);
-  // The staged tier: quick checks on what this commit carries.
+  // The staged tier on what this commit carries; with preCommit "changed", the changed tier
+  // when the commit carries the whole working tree.
   if (config.verify.preCommit !== false) {
-    const verify = join(dirname(fileURLToPath(import.meta.url)), '..', 'verify.mjs');
-    const result = spawnSync(process.execPath, [verify, '--staged'], { cwd: root, stdio: 'inherit' });
+    let tier = ['--staged'];
+    let env = process.env;
+    let note = null;
+    if (config.verify.preCommit === 'changed') {
+      // Against the commit's own index (git commit -a and git commit <path> use a temporary one).
+      const unstaged = git(root, ['diff', '--name-only']).out.split('\n');
+      const untracked = git(root, ['ls-files', '-o', '--exclude-standard']).out.split('\n');
+      const extra = [...unstaged, ...untracked].filter(Boolean);
+      if (extra.length === 0) {
+        tier = ['--changed', '--reuse'];
+        env = withoutGitHookEnv(root);
+      } else {
+        const list = `${extra.slice(0, 5).join(', ')}${extra.length > 5 ? ', …' : ''}`;
+        note = `note: pre-commit checked only what this commit carries (the staged tier): ${list} ${extra.length === 1 ? 'is' : 'are'} not part of it. The changed tier runs when a commit carries the whole working tree, and in the Stop hook and CI.`;
+      }
+    }
+    const result = spawnSync(process.execPath, [VERIFY, ...tier], { cwd: root, stdio: 'inherit', env });
     if (result.status !== 0) {
-      logDecision(root, { source: 'pre-commit', decision: 'failed', reason: 'verify --staged failed' });
-      console.error('\npre-commit refused: verify --staged failed (above). Fix it, stage the fix, and commit again.');
+      logDecision(root, { source: 'pre-commit', decision: 'failed', reason: `verify ${tier[0]} failed` });
+      console.error(`\npre-commit refused: verify ${tier[0]} failed (above). Fix it, stage the fix, and commit again.`);
       process.exit(1);
     }
+    if (note) console.error(note);
   }
 }
 
@@ -70,7 +96,9 @@ if (hook === 'commit-msg') {
   const message = cleanMessage(raw);
   const exempt = isExemptHeader(message.split('\n')[0]) || !hasCommits(root);
   if (!exempt && !findIssueId(message, config)) {
-    const id = issueIdFromBranch(currentBranch(root), config);
+    const branch = currentBranch(root);
+    const id = issueIdFromBranch(branch, config) ?? (isAgentBranch(branch) ? issueIdFromBranch(sessionBranch(), config) : null);
+    if (!id && isAgentBranch(branch)) refuse(['The commit names no ClickUp task. End the message with a line naming it: "Refs: <ISSUE-ID>".']);
     if (!id) refuse([`The commit names no ClickUp task, and the branch has no issue id to take it from. ${startBranchHint()}`]);
     git(root, ['interpret-trailers', '--in-place', '--trailer', `Refs: ${id}`, file]);
   }
@@ -95,5 +123,22 @@ if (hook === 'pre-push') {
     }
   }
   if (problems.length > 0) refuse(problems);
+
+  // The changed tier on what is pushed: the working tree, which must be the pushed commit's.
+  const pushing = lines.some((line) => !/^0+$/.test(line.split(' ')[1] ?? ''));
+  if (config.verify.prePush && pushing) {
+    const env = withoutGitHookEnv(root);
+    const dirty = git(root, ['status', '--porcelain', '--untracked-files=normal'], { env }).out.split('\n').filter(Boolean).map((line) => line.slice(3));
+    if (dirty.length > 0) {
+      const list = `${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ', …' : ''}`;
+      refuse([`pre-push verifies what you push, and the working tree holds more: ${list}. Commit it, or stash it (git stash -u), push, then git stash pop.`]);
+    }
+    const result = spawnSync(process.execPath, [VERIFY, '--changed', '--reuse'], { cwd: root, stdio: 'inherit', env });
+    if (result.status !== 0) {
+      logDecision(root, { source: 'pre-push', decision: 'failed', reason: 'verify --changed failed' });
+      console.error('\npre-push refused: verify --changed failed (above). Fix it, commit the fix, and push again.');
+      process.exit(1);
+    }
+  }
 }
 process.exit(0);

@@ -29,8 +29,6 @@ if (typeof input.file_path !== 'string') process.exit(0);
 
 const cwd = payload.cwd ?? process.cwd();
 const file = isAbsolute(input.file_path) ? input.file_path : resolve(cwd, input.file_path);
-const root = repoRoot(cwd);
-if (!hasHarness(root)) process.exit(0);
 // Git reports the real path of the checkout, so resolve symlinks in the file's path too
 // (through its nearest existing folder: the file itself may be new).
 function realPath(target) {
@@ -38,6 +36,11 @@ function realPath(target) {
   const parent = dirname(target);
   return parent === target ? target : join(realPath(parent), basename(target));
 }
+// The checkout the file is in, which may not be the session's: an agent can edit a linked
+// worktree by its absolute path, and the rules hold there too.
+const existingDir = (target) => (existsSync(target) || dirname(target) === target ? target : existingDir(dirname(target)));
+const root = repoRoot(existingDir(dirname(file))) ?? repoRoot(cwd);
+if (!hasHarness(root)) process.exit(0);
 const path = relative(root, realPath(file));
 if (path.startsWith('..')) process.exit(0);
 const config = loadConfig(root);
