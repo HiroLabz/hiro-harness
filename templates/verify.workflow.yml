@@ -8,8 +8,9 @@ name: Verify
 
 on:
   pull_request:
-    # edited: a refreshed verdict in the body is checked again.
-    types: [opened, synchronize, reopened, edited]
+    # edited: a refreshed verdict in the body is checked again. labeled, unlabeled: the
+    # harness-baseline-approved label is read again.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [{{PROTECTED_LIST}}]
   push:
     branches: [{{PROTECTED_LIST}}]
@@ -49,7 +50,11 @@ jobs:
           PR_HEAD_REF: ${{ github.head_ref }}
           PR_BASE_REF: ${{ github.base_ref }}
         run: node node_modules/hiro-harness/bin/hiro-harness.mjs check-pr
+      # verify --check also fails a harness.baseline.json this branch loosened (a recorded
+      # drop, a new exemption) unless a person approved it: the harness-baseline-approved label.
       - name: Verify
+        env:
+          HARNESS_BASELINE_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'harness-baseline-approved') }}
         run: node node_modules/hiro-harness/bin/hiro-harness.mjs verify --check{{ARTIFACTS}}
 
   gate:

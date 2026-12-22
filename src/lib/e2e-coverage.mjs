@@ -22,7 +22,7 @@ export const WAIVER_LINE = new RegExp(`^${E2E_WAIVER}:[ \\t]*\\S.*$`, 'm');
 const PAGE_FILE = /(?:^|\/)app\/(?:(.*)\/)?page\.(?:[cm]?[jt]sx?|mdx)$/;
 
 function trackedFiles(root) {
-  return git(root, ['ls-files', '-co', '--exclude-standard', '-z']).out.split('\0').filter((path) => path && !isVendored(path));
+  return git(root, ['ls-files', '-co', '--exclude-standard', '-z']).out.split('\0').filter((path) => path && !path.endsWith('/') && !isVendored(path));
 }
 
 // `web/src/app/(shop)/items/[id]/page.tsx` → `/items/[id]`. Route groups and parallel slots

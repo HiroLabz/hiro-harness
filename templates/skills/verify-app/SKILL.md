@@ -12,9 +12,10 @@ This skill answers the other question: does the feature work when someone uses i
 proof to the gate. It never replaces it.
 
 Read `app.md` in this folder first. It says how this project's app is started, who to sign
-in as, where its data lives, and which features have a recipe under `features/`. If
-`app.md` still has unfilled placeholders, fill them in from the code and the README as you
-go: the next session needs them.
+in as, where its data lives, and how to check it is healthy. Then read `features/README.md`:
+the feature map, one recipe per thing a user can do. If either still has unfilled
+placeholders, fill them in from the code and the README as you go: the next session needs
+them.
 
 ## 1. Launch
 
@@ -29,7 +30,17 @@ Before driving anything, check that what is running is this checkout's code:
 
 A stale server proves old code. If in doubt, restart it.
 
+Then run the **Doctor** check from `app.md`: one read-only command or short list that answers
+"is this instance worth driving?" (the process is this checkout's, the port is ours, the
+database is migrated and seeded, the sign-in works). Run it before the first drive, and again
+after any drive that failed or surprised you. Never drive an instance you haven't checked
+since it last did something unexpected. If `app.md` has no Doctor section, write one.
+
 ## 2. Drive the real entry point
+
+Find the feature in `features/README.md` and follow its recipe. A recipe lists every entry
+point to the feature: a proof that drives one convenient entry point is incomplete when the
+map lists others. No recipe yet: drive it as below, then write one (step 6).
 
 | The change is seen through | Drive it with |
 |---|---|
@@ -78,6 +89,11 @@ Run one spec while you work, with a trace, and watch it when a step surprises yo
   the storage.
 - **Cover the unhappy path the issue names.** Invalid input, an empty state, a permission
   the user doesn't have.
+- **Never weaken a journey to make it pass.** When the seed data lacks what a journey needs,
+  the journey fails and the reason goes in the recipe's Gotchas. A softer end state is not a
+  pass.
+- **Check what a dry run or a test mode really skips** by looking (files, network, rows),
+  not by trusting its name.
 - **Find elements the way a user does:** `getByRole`, `getByLabel`, `getByText`. No fixed
   waits: wait for the text, the URL or the response.
 - **When layout is part of the issue,** run it at a laptop size and a phone size.
@@ -101,11 +117,36 @@ Then, in the pull request body:
 
 Stop what you started, and only that: the processes by the pid you recorded, never by
 name. Remove the data you created if `app.md` says how. Leave `test-results/` alone: it is
-ignored by git and it is the evidence.
+ignored by git and it is the evidence. Clean up after a failed attempt too, so it doesn't
+leave a process or a port behind. Afterwards, check the evidence is still where you said it
+is: a cleanup that removed the proof failed.
 
 ## 6. Leave it better
 
 If you learned something the next session needs (a login, a seed, a handle that is stable,
-a trap), write it into `app.md`, or into a recipe under `features/` for a feature you
-drove end to end. A recipe has the feature's name, how a user gets to it, the steps with
-their handles, how to read the side effect, and the gotchas.
+a trap), write it into `app.md`. If you drove a feature that has no recipe, or whose recipe
+was wrong, write or fix `features/<feature>.md` in this shape (the README beside it has the
+same outline):
+
+```markdown
+# <Feature>
+
+<What a user does with it, in one or two sentences.>
+
+## Sub-features
+## How to get to it (user's view)
+## Driving it
+## What proves it worked
+## Gotchas
+```
+
+"What proves it worked" is the observable end state: the screen and the side effect (a row,
+a file, an email). Name the spec and the source files in backticks: `{{VERIFY}}` checks that
+they exist, so a recipe can't silently point at a file that moved. "Gotchas" says the state
+the drive needs (which seed, which user, whether an earlier run uses it up) and how to get
+back to it. Add the feature to the index in `features/README.md`; verify refuses a recipe
+the index doesn't list. A recipe you
+haven't driven end to end once is a draft: say so in its first line until you have.
+
+When the map has drifted across many features, follow the `engineering` skill's
+`methods/maintain-verification-skill.md` instead of fixing it piecemeal.

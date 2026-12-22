@@ -21,13 +21,31 @@ behind (a row, a file, a screenshot). A ticked box with no evidence is refused.
 
 - [ ] <criterion> — <how it was checked>
 
+## Test steps
+
+<!--
+Numbered steps a person can follow in the running app to see this change work: where to
+start, who to sign in as, what to do, and what they should see. Name the feature recipe(s)
+this branch changed (.claude/skills/verify-app/features/) and follow their steps.
+A branch with no feat or fix commit (a refactor, a build change) can remove this section.
+-->
+
+1. <step>
+
 {{SCREENSHOTS_SECTION}}## Decisions and tradeoffs
 
 <!-- Choices the issue didn't settle, the option you took, and why. "None" is a fine answer. -->
 
-## Affected boundaries
+## Blast radius
 
-<!-- Modules, APIs, data shapes or other teams' code this touches beyond its own feature. "None" is a fine answer. -->
+<!--
+What this could break outside its own diff, from the engineering skill's
+blast-radius method. Lead with the one
+fact the change is safe because of, and how far you proved it:
+  Safe because: <the fact> — <the test or command that proves it, or "unproven">
+Then each real risk (how it breaks, file:line, how to check) and what you checked and cleared.
+A change that reaches nothing outside its own feature writes "None: <why>" instead.
+-->
 
 ## Checks run beyond verify
 

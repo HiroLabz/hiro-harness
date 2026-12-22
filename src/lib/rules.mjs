@@ -9,6 +9,11 @@ export function branchRegex(config) {
   return new RegExp(`^(?:${types})/(${config.issuePattern})-[a-z0-9]+(?:-[a-z0-9]+)*$`);
 }
 
+// The branch Claude Code makes for a worktree of its own (`worktree-agent-a1b2`, or
+// `worktree-<name>`). It holds an agent's work until that is merged into the task's branch:
+// commits are fine there, a push or a pull request is not.
+export const isAgentBranch = (name) => /^worktree-[A-Za-z0-9._+-]+$/.test(name);
+
 export function isProtected(name, config) {
   return config.branches.protected.includes(name);
 }

@@ -25,6 +25,7 @@ or open a pull request without it.
 - [Branches and commits](#branches-and-commits)
 - [ClickUp task ids](#clickup-task-ids)
 - [Languages](#languages)
+- [Several agents at once](#several-agents-at-once)
 - [Independent verification](#independent-verification)
 - [Python services (uv)](#python-services-uv)
 - [Browser proof: Playwright and screenshots](#browser-proof-playwright-and-screenshots)
@@ -46,7 +47,7 @@ or open a pull request without it.
 | Piece | What it does |
 |---|---|
 | `install` | One command adds the harness to an app: it detects the stack, asks what it can't detect, adds the dependency, writes the files and checks them. Claude Code can finish the setup |
-| `verify` | One command in three tiers: at every commit, on what a branch changed, and the full gate CI runs. Skipped tests, comments, screenshots, the test ratchet, optional changed-line coverage, then the project's own steps. Exit 0 is done |
+| `verify` | One command in three tiers: at every commit, on what a branch changed, and the full gate CI runs. Skipped tests, retries, comments and markers, migrations, screenshots, the ratchet (tests, line limit, suppressions, coverage, function budgets, duplication), optional changed-line coverage, then the project's own steps. Exit 0 is done |
 | Stop hook | When Claude Code tries to finish, verify runs on what changed. A failure goes back to the agent with the output, and it keeps working |
 | Guards | Claude Code is refused the shortcuts: `--no-verify`, a skipped test, a hand-edited baseline, a raw `gh pr create`, a branch outside the pattern |
 | Git hooks | Committed shims in `.githooks/`. Branch names, commit messages and the staged tier of verify are checked for a person and for any agent tool |
@@ -56,8 +57,8 @@ or open a pull request without it.
 | `AGENTS.md` block | The workflow, written for the agent: six steps, branch and commit rules, testing standards, definition of done |
 | E2E rules | Every page route and API path has a spec, app changes come with spec changes, and every screenshot comes with an axe check |
 | Standards | `docs/agents/standards/`, one file per language found: HiroLabz's rules for code, which `AGENTS.md` points the agent at and `doctor` checks the settings of |
-| Claude Code skills | `engineering` routes planning, debugging and review to 22 playbooks adapted from pstack; `harness-setup` finishes an install; `verify-app` proves a change in the running app with screenshots; `e2e-tests` keeps the Playwright suite complete and current; `maintain-docs` brings the docs back in line with the code |
-| `doctor`, `report` | `doctor` lists every setup problem with its fix; `report` lists what the hooks refused, repeats first |
+| Claude Code skills | `engineering` routes planning, debugging and review to playbooks adapted from pstack, and holds the methods for a change's blast radius, a true feature map and a mistake that repeats; `harness-setup` finishes an install; `verify-app` proves a change in the running app with screenshots, following a feature map; `e2e-tests` keeps the Playwright suite complete and current; `maintain-docs` brings the docs back in line with the code |
+| `doctor`, `report`, `blast-radius` | `doctor` lists every setup problem with its fix; `report` lists what the hooks refused (repeats first), the reverts and fix-ups, and the rules only a reviewer checks; `blast-radius` maps what a branch could break outside its diff, here and in the related repositories |
 
 It works on a new project and on an existing one, monorepos included. See [Languages](#languages).
 
@@ -95,7 +96,9 @@ From a local checkout of this repository, run it by path; it installs itself as
 node ~/Developer/hirolabz/hiro-harness/bin/hiro-harness.mjs install
 ```
 
-The repository is public: no token is needed, locally or in CI. A Dart, PHP or Python
+The repository is private: git needs read access to it on your machine (`gh auth setup-git`, or
+an SSH key), and CI needs a `HARNESS_TOKEN` secret, a fine-grained token that can read its
+contents. The CI workflow `init` writes already uses it. A Dart, PHP or Python
 repository gets a small private `package.json`, only to install and run the harness. A home
 folder, or a plain folder that holds other repositories, is refused.
 
@@ -109,7 +112,7 @@ replaced. New rules judge only the lines a branch adds, so old code doesn't fail
 expect the first full `verify` to report what the project doesn't yet prove (missing
 scripts, Playwright).
 
-Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.4.0`, then
+Installing by hand works too: `pnpm add -D github:HiroLabz/hiro-harness#v0.5.0`, then
 `pnpm exec hiro-harness init` (`-w` on the add in a pnpm workspace).
 
 ## The installer
@@ -162,7 +165,8 @@ sees them and an upgrade is a version bump.
 | `.githooks/pre-commit`, `commit-msg`, `pre-push` | The harness. Shims that run the installed package, and refuse loudly when it isn't installed |
 | `.claude/skills/harness-setup/`, `verify-app/`, `maintain-docs/` `SKILL.md` | The harness. `init` replaces them. A skill of the same name that the project wrote itself is kept |
 | `.claude/skills/engineering/`, `.claude/agents/independent-verifier.md` | The harness. `init` replaces them, unless the project wrote its own of that name |
-| `.claude/skills/verify-app/app.md` | The project. Created once: how this app is started, signed in to and inspected |
+| `.claude/skills/verify-app/app.md` | The project. Created once: how this app is started, signed in to, health-checked and inspected |
+| `.claude/skills/verify-app/features/README.md` | The project. Created once: the feature map's index and a recipe's outline |
 | `harness.config.json` | The project. Created once |
 | `harness.baseline.json` | The project. Created once: the test drops a person recorded and the specs exempt from screenshots. Never the test counts |
 | `.github/pull_request_template.md`, `.github/workflows/verify.yml`, `docs/agents/README.md` | The project. Created once, kept if they exist |
@@ -178,7 +182,7 @@ sees them and an upgrade is a version bump.
 | 3. Plan | Agent, then person | Plan mode, on the issue's own branch and worktree. The person reads the plan before any code | Branch guard |
 | 4. Implement | Agent | A failing test first, then the code | Types, lint, the guards |
 | 5. Verify | Machine | `verify:changed` exits 0, and each criterion is shown in the running app | Stop hook, then CI's full gate |
-| 6. PR and close | Agent, then a second agent | AI review, an independent verdict, then `pr`. Link the PR on the issue and add a one-line summary | `pr`, then CI |
+| 6. PR and close | Agent, then a second agent | AI review, blast radius and an independent verdict, then `pr`. Link the PR on the issue and add a one-line summary | `pr`, then CI |
 
 What it looks like in a terminal:
 
@@ -260,6 +264,31 @@ Only tools the project already lists are run. Test counts, skipped tests and com
 switch a check off are read in every language. When a React Native app has `.maestro/` or
 `e2e/`, or a Flutter app has `integration_test/`, app changes need a change there too. Verify
 does not run those on a device: add a step where CI has one.
+
+## Several agents at once
+
+One agent or twenty, the rule is the same: every tree that gets merged passed verify.
+
+| How the agents work | What checks them |
+|---|---|
+| In the session's own checkout | The session's Stop hook runs verify once, on everything they changed together, when the session tries to finish |
+| Each in a git worktree of its own | The `subagent-stop` hook runs the same tier in that worktree when its agent finishes, and hands a failure back to that agent. Each agent has its own count of attempts. Committing the work does not skip it |
+| Read-only agents (`Explore`, `Plan`) and the independent verifier | Nothing to verify |
+
+- One verify runs per checkout at a time, so agents in separate worktrees run in parallel and
+  never write each other's coverage or pass record.
+- The guards refuse the same shortcuts in every worktree, by absolute path too.
+- Two branches that each pass can still break together. The session verifies the combined
+  result, and CI verifies the pull request.
+- `init` sets `worktree.baseRef` to `"head"` in `.claude/settings.json`, unless the project set
+  it. Claude Code's own default starts an agent from the default branch, without the task's
+  commits. Uncommitted work is never carried over, so commit before handing work out.
+- An agent may commit on the `worktree-…` branch Claude Code made for it. The commit gets the
+  id of the task the main checkout is on. That branch can't be pushed: merge it into the task's.
+- `.claude/worktrees/` is added to the local `.git/info/exclude`, so agents' checkouts never
+  count as this checkout's files.
+- A worktree has no `node_modules` of its own. Under `.claude/worktrees/` the harness and Node
+  use the main checkout's; if a tool still isn't found, the agent installs first.
 
 ## Independent verification
 
@@ -423,23 +452,35 @@ The comments rule backs them up on added lines: no `eslint-disable`, `biome-igno
 
 ## Claude Code skills
 
-`init` sets up project skills under `.claude/skills/`, so every Claude Code session in
-the repository has them. Claude picks a skill up from its description, and a person can
-call one by name: `/verify-app`, `/maintain-docs`.
+`init` sets up these project skills under `.claude/skills/`, so every Claude Code session
+in the repository has them. Claude picks a skill up from its description, and a person can
+call one by name: `/verify-app`, `/engineering`.
 
 | Skill | When it is used | What it does |
 |---|---|---|
-| `verify-app` | Before ticking an acceptance criterion, before saying a user-visible change is done, or when asked to run, screenshot or demo the app | Starts the app, drives the real entry point (Playwright for a web page, real requests for an API), captures before and after screenshots and a trace, and confirms what the action saved |
+| `verify-app` | Before ticking an acceptance criterion, before saying a user-visible change is done, or when asked to run, screenshot or demo the app | Runs the app's Doctor check, follows the feature's recipe in the feature map, drives the real entry point (Playwright for a web page, real requests for an API), captures before and after screenshots and a trace, and confirms what the action saved |
+| `engineering` | For work that is more than a small edit: a plan, a bug that won't reproduce, a refactor, parallel agents, a deep review | Routes the task to one playbook adapted from pstack. Three of its methods feed the harness's own checks (below) |
+| `e2e-tests` | Writing or fixing a Playwright spec | See [Keeping the e2e suite current](#keeping-the-e2e-suite-current) |
 | `maintain-docs` | After a run of merges, before a handoff, or when a change alters behaviour a doc describes | Checks every claim in the living docs against the code (paths, scripts, environment variables, behaviour), fixes the docs with evidence, and files an issue where the code looks wrong |
+
+The `engineering` methods the checks rely on, under `.claude/skills/engineering/methods/`:
+
+| Method | When | What it does |
+|---|---|---|
+| `blast-radius.md` | Before the pull request, or before designing a change that assumes something about existing code | Finds what the change could break outside its diff (wire formats, stored data, timing, config, library source) and proves the one fact it is safe because of. `pr` needs its result in the "## Blast radius" section |
+| `maintain-verification-skill.md` | After a run of merges, before a release, or when a recipe failed for a reason that wasn't the change under test | Reads every feature in the map from the source, drives every one live, fixes recipes that drifted, and files product bugs instead of editing recipes to match them |
+| `correct.md` | When `hiro-harness report` lists repeats, or a person corrects the same mistake twice | Groups the repeats into classes, fixes each at the highest level that holds (architecture, type, lint or hook naming the fix, test, and a sentence last), and proves each new check fails on a real past mistake |
 
 Each skill has two halves:
 
 - **`SKILL.md` is the harness's.** It holds the method and the proof standards, and `init`
   replaces it on every run, so the method improves with an upgrade.
-- **`verify-app/app.md` is the project's.** It says how this app is started, who to sign
-  in as, how to read what an action saved, and which features have a recipe under
-  `features/`. `init` creates it once with headings to fill in. The skill tells the agent
-  to fill gaps as it learns them, so it gets better with use.
+- **What is specific to the project is the project's.** `verify-app/app.md` says how this app
+  is started, who to sign in as, how to check an instance is healthy (Doctor) and how to read
+  what an action saved. `verify-app/features/` is the feature map: one recipe per thing a user
+  can do, with how to reach it, how to drive it and what end state proves it. `init` creates
+  `app.md` and `features/README.md` once and never overwrites them. The skills tell the agent
+  to fill gaps as it learns them, so they get better with use.
 
 If the project already has a skill with one of these names, `init` keeps it and says so.
 
@@ -471,24 +512,69 @@ The full CLI (`hiro-harness --help`, `hiro-harness <command> --help`):
 | `hiro-harness pr …` | Check, then `gh pr create` (or `gh pr edit` with `--update`) with the Verification section |
 | `hiro-harness promote --from <branch> --to <branch> [--dry-run]` | Open the pull request that promotes one protected branch to the next, once CI's `gate` passed on it. It never merges |
 | `hiro-harness check-pr` | CI's check of a pull request (`PR_TITLE`, `PR_BODY`, `PR_HEAD_SHA`, `PR_HEAD_REF`, `PR_BASE_REF`) |
-| `hiro-harness report [--days 30]` | What the hooks refused in this checkout, repeats first |
+| `hiro-harness report [--days 30] [--json]` | What the hooks refused in this checkout (repeats first), the reverts and fix-ups in git, the files fixed more than once, and the rules nothing but a reviewer enforces |
+| `hiro-harness blast-radius [--base REF] [--json]` | The exports, routes and environment variables a branch removed or changed, who still names them here and in the `related` repositories, and the stored-data and config files it touched |
+| `hiro-harness audit [--lockfile F] [--severity high]` | No dependency with a known HIGH or CRITICAL advisory, or one with no severity (malware has none), from `osv-scanner` (installed separately; it needs the network). A verify step, usually `"tier": "full"`. An advisory a person decided to live with goes in `osv-scanner.toml` with its reason and an `ignoreUntil` date |
+| `hiro-harness bundle --dir D [--max-chunk KB] [--max-total KB]` | The JavaScript under `D` stays under its gzipped ceilings, per file and in total. A verify step after the build step |
 | `hiro-harness setup` | Switch the git hooks on. Older `prepare` scripts call it |
-| `hiro-harness hook <name>` | A Claude Code hook: `session-start`, `user-prompt`, `stop`, `bash-guard`, `edit-guard` |
+| `hiro-harness hook <name>` | A Claude Code hook: `session-start`, `user-prompt`, `stop`, `subagent-stop`, `bash-guard`, `edit-guard` |
 | `hiro-harness git-hook <name>` | A git hook: `pre-commit`, `commit-msg`, `pre-push` |
 
 ### What verify runs, in order
 
 1. **Skipped tests.** No `.skip`, `.only`, `.todo`, `xit` or `fit` without
    `// harness-allow: <reason>` on the line or the line above.
+   **Retries** (`checks.retries`, on by default): no `retry:` or `retries:` other than `0`
+   in a vitest, Playwright, jest, stryker or vite config; no `{ retry: 3 }`, `.retries(2)` or
+   `describe.configure({ retries })` in a test; no `--retry`/`--retries`/`--reruns` in a
+   `package.json` script or a verify step; no pytest `flaky(reruns=…)` or `--reruns` option,
+   and no Dart `@Retry` or `retry:`. A test that passes on a retry is a failing test.
 2. **Comments**, on the lines the branch added since its base: no `TODO`, `FIXME`, `XXX`
-   or `HACK`, and no `istanbul ignore`, `c8 ignore`, `v8 ignore` or `@ts-ignore`.
-3. **Screenshots.** With `e2e.requireScreenshots` on, every Playwright spec captures one.
-4. **The test ratchet.** Test files and test cases are never below the counts where this
+   or `HACK`, and no `istanbul ignore`, `c8 ignore`, `v8 ignore` or `@ts-ignore`. With
+   `checks.markers: "all"`, no `TODO`, `FIXME`, `XXX` or `HACK` in any source file.
+   **Migrations** (`checks.migrations`): no migration on the base branch edited, renamed or
+   deleted, and every new one sorts after the last one there.
+3. **The feature map**: the recipes in `.claude/skills/verify-app/features/` are indexed,
+   have their three sections and name files that exist. With `featureMap.require` on and a
+   base branch, a branch with a `feat` or `fix` commit that changes a file a recipe names
+   must change that recipe too, and a file any branch adds that matches `featureMap.screens` must be named by a recipe. Off, a
+   recipe whose files changed gets a note to drive it again.
+4. **The changelog**, with `changelog.file` set: when a commit since the base is a `feat`
+   or `fix`, the branch adds an entry under `## [Unreleased]` that names its issue.
+5. **Screenshots.** With `e2e.requireScreenshots` on, every Playwright spec captures one.
+6. **The ratchet.** Test files and test cases are never below the counts where this
    branch left its base, measured from git, so nothing is committed for it. Removing tests
    needs a person's `--allow-drop "<reason>"`, recorded in `harness.baseline.json`.
-5. **The project's steps**, from `harness.config.json`, stopping at the first failure.
-6. **Changed-line coverage**, when `coverage.changedLines` is on: every statement and
-   branch the branch added ran under the tests.
+   With `checks.maxLines`, no source file over that many lines of code; the files over it
+   when the check was adopted are listed in the baseline and may shrink, never grow.
+   The figures turned on under `ratchet` may only improve (see below). With `--check`, CI
+   also compares the baseline with the base branch's and fails anything that loosened it.
+7. **The project's steps**, from `harness.config.json`, stopping at the first failure. A
+   step's output streams as it runs; when it fails, verify ends with one block naming its
+   failing tests, or its last 100 lines, and keeps that block in
+   `<git-dir>/harness/last-failure` for the Stop hook. A step with `"expect": "tests"` fails
+   when its `run` command ran no tests (a run that proved nothing is not green); its
+   `changed` command may find no related test, which is noted, not failed.
+8. **Changed-line coverage**, when `coverage.changedLines` is on: every statement and
+   branch the branch added ran under the tests. Then, with `ratchet.coverage`, the whole
+   suite's coverage figures (fast and full tiers only).
+
+#### The figures that may only improve
+
+`harness.baseline.json` keeps each figure under `figures`. verify measures it, fails when
+it is worse, and writes the better number when it improved (commit the file with the
+change). A person lowers one with `--allow-drop "<reason>"`, which records the drop; CI
+then wants it approved on the pull request.
+
+| `ratchet.` key | Figures | Needs |
+|---|---|---|
+| `suppressions` | `suppressions`: `biome-ignore`, `eslint-disable`, `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck`, `istanbul`/`c8`/`v8 ignore`, `# noqa`, `# type: ignore`, `// ignore:`, `@phpstan-ignore` and the like, in each language's comments | nothing |
+| `coverage` | `coverage.statements`, `.branches`, `.functions`, `.lines` (may only rise), from `coverage.report` | a test step that writes it |
+| `budgets` | `budgets.longFunctions` (over `maxFunctionLines`, 80, own non-blank lines), `budgets.manyParams` (over `maxParams`, 4), `budgets.typeAssertions` (`as` other than `as const`), `budgets.envReads` (`process.env`), over `paths` (`src/**`), test files excluded | the project's `typescript` |
+| `duplication` | `duplicatedLines`, in clones of at least `minTokens` (50) over `paths` (`src`), less `ignore` | the project's `jscpd` |
+
+Each key is `true` or an object of the settings named. A failure lists where the figure
+comes from (file and line), so the agent can undo what made it worse.
 
 The tiers differ in the steps:
 
@@ -498,9 +584,18 @@ The tiers differ in the steps:
 | `--changed` | Every step except `"tier": "full"`, and only those whose `paths` match a changed file. A step's `changed` command gets the files as `{files}`. A `fullRunTriggers` file makes it a full run; only `docsOnly` files runs no step | Yes |
 | full | Every step | Yes |
 
-A green run records the exact tree it passed, per tier. The Stop hook and `pr` read that
-record, so "verify passed" always means "passed this exact code"; an edit to docs alone
-keeps the pass.
+A green run records the exact tree it passed, per tier and with the base it compared with,
+and only when the run itself changed nothing. `verify --reuse` (what the git hooks pass)
+skips the steps, the ratchet and the slower checks when that exact tree already passed that
+tier against the same base. The checks that the branch's commits, name or docs can change on
+the same tree (the feature map, the changelog, the spec update) still run. It is
+never honoured in CI, with `--check` or with `--allow-drop`, and a manual `verify` without it
+always runs. The Stop hook and `pr` read that record, so "verify passed" always means
+"passed this exact code"; an edit to docs alone keeps the pass.
+
+One verify runs per checkout at a time (`<git-dir>/harness/verify.lock`), so two runs
+never write the same coverage report. A second run fails at once and names the one
+running; the staged tier (inside a commit) never waits on it.
 
 ## Configuration
 
@@ -554,6 +649,7 @@ keeps the pass.
 | `branches.types` | The allowed prefixes: `feature/`, `fix/` |
 | `commit.types`, `commit.maxHeaderLength` | The commit convention |
 | `e2e.requireScreenshots` | The browser proof rule, on or off |
+| `checks.retries` | No retries in test runners, tests, scripts or steps. On by default; `false` turns it off |
 | `e2e.specPattern` | Which files are Playwright specs |
 | `e2e.screenshotPattern` | What counts as capturing a screenshot. Extend it if a shared helper takes them |
 | `e2e.screenshotDir` | Where the docs and messages tell the agent to save them |
@@ -563,13 +659,26 @@ keeps the pass.
 | `e2e.routeHelpers` | Modules exporting the app's route helpers; a spec that opens a page through one counts as visiting it |
 | `e2e.requireSpecUpdate`, `e2e.appPaths` | A branch that changes these files changes a spec too, unless a person waives it |
 | `tests.filePattern` | Which files the ratchet and the skip check read |
-| `verify.steps` | The project's checks. Each is a `name` and a `run` command, and optionally: `tier: "full"` (CI and full runs only; the old `"fast": false` means the same), `paths` (globs: the step runs in the changed tier only when a changed file matches), `changed` and `staged` (cheaper commands for those tiers, with `{files}`) |
+| `verify.steps` | The project's checks. Each is a `name` and a `run` command, and optionally: `tier: "full"` (CI and full runs only; the old `"fast": false` means the same), `paths` (globs: the step runs in the changed tier only when a changed file matches), `changed` and `staged` (cheaper commands for those tiers, with `{files}`), `expect: "tests"` (the `run` command fails if it ran no tests) |
 | `verify.fullRunTriggers` | Globs whose change makes `--changed` a full run. Default: lockfiles, `package.json`, `tsconfig*.json`, `*.config.*`, `.env*`, `harness.config.json`, `.nvmrc` |
 | `verify.docsOnly` | Globs that never need a step: `*.md`, `*.mdx`, `docs/**` |
-| `verify.preCommit` | `false` stops the pre-commit hook running `verify --staged` |
+| `verify.preCommit` | What the pre-commit hook runs. `true` (default): `verify --staged`. `"changed"`: the changed tier whenever the commit carries the whole working tree (reusing a pass on that exact tree, so a commit after a green Stop hook costs seconds), and the staged tier, with a note, when it carries only part. `false`: nothing |
+| `verify.prePush` | `true`: the pre-push hook runs the changed tier on what is pushed, reusing a pass on that tree; a push with uncommitted work, or of a commit that is not checked out, is refused, because the run could not vouch for it (a tag on a commit the remote has is fine) |
 | `checks.comments` | `false` turns the comments rule off |
+| `checks.markers` | `"added"` (default): `TODO`, `FIXME`, `XXX` and `HACK` are judged on added lines, by the comments rule. `"all"`: in every source file. Unfinished work lives in the issue tracker |
+| `checks.maxLines` | Off by default. A number, or `{ "limit": 400, "ignore": [globs] }`: no source file over that many lines of code (blank and comment-only lines don't count) |
+| `checks.migrations` | Off by default. A glob or a list, e.g. `"src/db/migrations/*.sql"`: a migration on the base branch is never edited, and a new one sorts after all of them (by leading number when both names have one) |
+| `ratchet` | The figures that may only improve, each off by default: `suppressions`, `coverage`, `budgets`, `duplication` (see [What verify runs](#what-verify-runs-in-order)) |
+| `checks.featureMap` | On by default: verify refuses a feature map whose index misses a recipe or links a missing one, a recipe without its three required sections, or one that names a file in backticks that doesn't exist |
+| `featureMap.require` | Off by default. On: with a base branch, verify fails a branch with a `feat` or `fix` commit (the same detection as `changelog.file`) that changes a file a recipe names without changing that recipe (a refactor, test or chore branch need not), and any branch that adds a file matching `featureMap.screens` that no recipe names. A deleted file counts as a change; a renamed one as new at its new path. A branch that changes only `docsOnly` files, or has no base, passes |
+| `featureMap.screens` | Globs for the files that are a screen or a route, e.g. `["src/app/**/page.tsx"]` for Next.js or `["src/routes/*.ts"]` for an API. Default `[]` |
+| `featureMap.ignore` | Globs for changed files that never require a recipe edit, though recipes may still name them, e.g. `["**/*.test.ts", "**/*.test.tsx", "test/**"]` for unit tests. Default `[]` |
+| `featureMap.dir` | Where the feature map lives. Default `.claude/skills/verify-app/features` |
+| `changelog.file` | Off by default (`null`). Set to `"CHANGELOG.md"` and verify, given a base branch, fails a branch with a `feat` or `fix` commit (scope and `!` allowed; merge commits ignored) whose diff adds no entry under `## [Unreleased]`, or none naming the issue from the branch name (in CI, from `GITHUB_HEAD_REF`). A missing file fails while it is set. Entries follow [Keep a Changelog](https://keepachangelog.com): `- Members in Perth see their own date (CU-86abc123)` under `### Added` or `### Fixed` |
+| `pr.requireTestSteps` | Off by default. On: `pr` refuses a branch with a `feat` or `fix` commit since its base unless the body has a `## Test steps` section with numbered steps (`1. …`), naming the feature recipes the branch changed |
+| `related` | The repositories that read what this one writes, as `[{ "name": "web", "path": "../web" }]`: `blast-radius` searches them too |
 | `coverage.changedLines`, `coverage.report` | Changed-line coverage, off by default, and where the test steps write the istanbul JSON (`coverage/coverage-final.json`) |
-| `hooks` | `githooks`, `integrate` or `none`: how the git hooks are switched on |
+| `hooks` | How the git hooks are switched on. `githooks`: `core.hooksPath` is `.githooks`. `lefthook`: `init` writes `lefthook.yml` calling the harness's hooks, and hands `core.hooksPath` over so lefthook's hooks run; `doctor` checks lefthook installed them. `integrate`: the project's own husky or hook folder calls them. `none` |
 | `stopHook.mode` | `changed` (default) runs `verify --changed` when the agent finishes; `full` the whole gate; `fast` `verify --fast`; `off` nothing (the git hooks and CI still hold) |
 | `stopHook.maxAttempts` | How many failures in a row block the agent before it is allowed to stop |
 
@@ -604,7 +713,19 @@ for any tool. CI is the authority.
 | No TODO or check-off comment on an added line | | `pre-commit` | verify |
 | Tests never go down | Refuses a hand-edited baseline and `--allow-drop` | | verify, against the merge base |
 | Playwright specs capture screenshots | | | verify |
-| No skipping the hooks | Refuses `--no-verify` (also inside `bash -c` and `eval`) and changes to `core.hooksPath` | | |
+| A `feat` or `fix` branch updates the recipes it touched; a new screen has one (`featureMap.require`) | Stop hook (changed tier) | | verify |
+| A `feat` or `fix` branch adds a changelog entry (`changelog.file`) | Stop hook (changed tier) | | verify |
+| A `feat` or `fix` pull request has test steps (`pr.requireTestSteps`) | | | `pr` |
+| No retries in tests or runners (`checks.retries`) | | `pre-commit` | verify |
+| No TODO anywhere (`checks.markers: "all"`) | Stop hook | `pre-commit` | verify |
+| No file over the line limit (`checks.maxLines`) | Stop hook | | verify |
+| A merged migration is never edited (`checks.migrations`) | Stop hook | | verify |
+| Suppressions, coverage, budgets and duplication never get worse (`ratchet`) | Stop hook (coverage in fast and full only) | | verify; `--check` fails a baseline loosened without approval |
+| No dependency with a HIGH or CRITICAL advisory | | | `hiro-harness audit` as a full-tier step |
+| The built JavaScript stays under its ceilings | | | `hiro-harness bundle` as a full-tier step |
+| A test step that ran nothing is not green (`"expect": "tests"`) | Stop hook | | verify |
+| No skipping the hooks | Refuses `--no-verify` and any abbreviation of it on commit, push and merge (also behind `if`, `!`, `timeout`, `xargs`, `bash -c` and `eval`); setting, unsetting or injecting `core.hooksPath` (`git config`, `git -c`, `--config-env`, `GIT_CONFIG_*`); writing `.githooks/` from the shell | | |
+| The baseline and the verify record are written only by verify | Refuses the Edit tool on the baseline, and a shell write (redirect, `tee`, `cp`, `mv`, `rm`, `sed -i`) to it or to `<git-dir>/harness/last-*` | | CI's baseline check |
 | A pull request carries its proof | Refuses `gh pr create` | | |
 | Every route has an e2e spec; every screenshot has an axe check | | | verify |
 | App changes come with e2e spec changes | Refuses an `E2E-Not-Needed:` commit | | verify, against the merge base |
@@ -612,15 +733,19 @@ for any tool. CI is the authority.
 Every refusal is logged; `hiro-harness report` shows the repeats. `pr` refuses unless all
 of these hold: a full or changed verify passed the exact tree; the tree is
 committed and pushed; the branch and title follow the rules; the base is the configured
-one; the body names the issue; every acceptance criterion is ticked with its evidence (`- [x] <criterion> — <how it was checked>`); "AI review" is filled
-in; and, for a web app, "Screenshots" lists an image that exists.
+one; the body names the issue; every acceptance criterion is ticked with its evidence (`- [x] <criterion> — <how it was checked>`); "Blast radius" names the fact the change is
+safe because of (`Safe because: <fact> — <proof, or unproven>`) or says `None: <why>`;
+"AI review" is filled in; for a web app, "Screenshots" lists an image that exists; and,
+with `pr.requireTestSteps` on and a `feat` or `fix` commit on the branch, "Test steps" has
+numbered steps a person can follow in the running app. A
+body still using the pre-0.5.0 heading "Affected boundaries" passes with a note to rename it.
 
 ## Fresh clones and upgrades
 
 **A fresh clone or a new worktree** has no `node_modules`, so there is no harness to run
 yet. The committed files handle that:
 
-- in a new worktree, or once the hooks are switched on, the git hook shims refuse a commit
+- in a new worktree outside the main checkout, or once the hooks are switched on, the git hook shims refuse a commit
   or a push with the install command, instead of git silently running no hooks;
 - the Claude Code launcher switches the shims on at session start (`core.hooksPath` is
   local config, which a clone doesn't carry), tells the agent to install the dependencies,
@@ -667,6 +792,17 @@ Every refusal names what to do. The common ones:
 | `ratchet: FAILED` | This branch has fewer tests than its base | Restore them. Only a person records a drop, with `--allow-drop "<reason>"` |
 | `comments: FAILED` | An added line has a TODO or switches a check off | Finish the work or file the issue; write the test instead of the ignore |
 | `changed-line coverage: FAILED` | An added line never ran under the tests | Write the test that runs it |
+| `retries: FAILED` | A runner config, test, script or step retries failed tests | Remove the retry and fix the flake's cause. Only a person keeps one, with `// harness-allow: <reason>` |
+| `markers: FAILED` | A `TODO`, `FIXME`, `XXX` or `HACK` in a source file | Finish it, or file the issue and delete the comment |
+| `max lines: FAILED` | A file is over the limit, or an older big file grew | Split it, or put the new code in a file of its own |
+| `migrations: FAILED` | A merged migration was edited, or a new one sorts before it | Put the change in a new migration; regenerate it after updating from the base |
+| `ratchet figures: FAILED` | A suppression, a cast, a long function, a copied block, or lower coverage | Undo it (the message lists where). Only a person records a drop, with `--allow-drop "<reason>"` |
+| `baseline: FAILED` | CI: this branch loosened `harness.baseline.json` | A person approves it on the pull request (the `harness-baseline-approved` label), or restore what fell |
+| `audit: FAILED` | A dependency has a HIGH or CRITICAL advisory, or one with no severity | Upgrade it; `pnpm why <package>` (or `uv tree`, `composer why`, `dart pub deps`) names who pulls it in |
+| `bundle: FAILED` | The built JavaScript grew past a ceiling | Load the heavy import lazily, or import less of it |
+| `the step ran no tests, so it proved nothing` | A step with `"expect": "tests"` found no tests | Check the step's command and the runner's include pattern |
+| `another verify is running in this checkout (pid N)` | Two verifies at once would share one coverage report | Wait for it, then run verify again |
+| `Do not write the verify record by hand` | A shell command wrote `<git-dir>/harness/last-*` | Run verify; a run that passed writes it |
 | `has no evidence` | A ticked acceptance criterion says nothing about how it was checked | Add ` — <the steps, and what it left behind>` |
 | `hiro-harness is not installed in this checkout` | A commit in a checkout without `node_modules` | Install the dependencies |
 | `verify: FAILED (attempt 1/2)` | The Stop hook ran verify and it failed | Read the output below it, fix the cause, finish again |
@@ -685,8 +821,8 @@ nobody can skip.
 - **Protect the branches in GitHub** and require the `gate` check. Without that, CI
   reports a red run but can't stop the merge. `gate` fails when verify fails, is skipped or
   is cancelled.
-- **CI access:** nothing to do for the public repository. A private fork needs a `HARNESS_TOKEN`
-  secret that can read it.
+- **CI access:** add a `HARNESS_TOKEN` secret, a fine-grained token that can read the harness's
+  private repository.
 - **Give CI what the tests need:** a database, environment variables. The workflow is a
   starting point.
 - **Add checks when a mistake repeats.** In this order: a type, a lint or boundary rule, a
@@ -702,8 +838,16 @@ nobody can skip.
 - The Playwright rule is for web apps. A React Native app needs its own app check
   (Maestro, Detox) added as a verify step.
 - The test ratchet counts `it(` and `test(`, and `def test…` in Python. It catches deleted
-  tests, not weakened assertions: those are a review rule in `AGENTS.md`.
+  tests, not weakened assertions: those are a review rule in `AGENTS.md`. `ratchet.coverage`
+  catches the weakened test that leaves code unrun, not one that runs it and checks less.
 - Dart, PHP and Python projects are found at the root or up to two folders down.
+- The coverage figures and changed-line coverage read istanbul JSON, so they cover JavaScript
+  and TypeScript only. So do the function budgets and `hiro-harness bundle`. `audit` reads
+  the npm, pnpm, Yarn, Bun, uv, Poetry, pip, Dart and Composer lockfiles at the root.
+- The coverage figures tighten only when someone runs the fast or full tier locally; CI
+  holds the branch to the committed figure, never writes it.
+- Two branches that both tighten a figure conflict in `harness.baseline.json`. Keep the
+  stricter number and run verify.
 - A skip that depends on the environment (`cond ? describe : describe.skip`) counts as a
   skip until a person records why.
 - The Stop hook blocks at most twice in a row with nobody typing. A third failure is
@@ -714,6 +858,16 @@ nobody can skip.
   `harness.baseline.json` and `.claude/settings.json`, which `init` writes as plain JSON.
 - A repository that uses husky gets one line appended to each hook file. lefthook and other
   hook folders get the lines to add printed: `init` doesn't edit YAML.
+- The Bash guard is a tripwire, not a guarantee. It reads a command the way the shell
+  would, but a script file, `node -e`, or text piped into `sh` still gets through. The git
+  hooks and CI's baseline check are what hold.
+- The tree fingerprint sees what git would commit, never ignored files (`.env*`,
+  `node_modules`, a database). So a recorded pass is reused only by the Stop hook, `pr` and
+  the git hooks (`--reuse`), never by a plain `verify`, and CI always runs in full.
+- Failing tests are named, and tests run are counted, from the default output of vitest, jest,
+  `node:test`, Playwright, pytest, `dart test`, `flutter test`, PHPUnit and Pest. Another
+  runner's failure ends with its last 100 lines instead, and `"expect": "tests"` can't count
+  its tests: leave `expect` off for it.
 - The changed tier is only as precise as the steps' `paths` and `changed` commands. A step
   without them runs in full, which is slower but never wrong; a too-narrow `paths` can miss
   a break, which the full gate in CI catches.
@@ -724,19 +878,24 @@ nobody can skip.
 CI installs the harness into a real sample project for each language (`test/live/run.sh`). uv is
 used in a real project; Poetry is covered by tests only.
 
-Not exercised yet: the independent verifier, the hooks and the skills inside a live Claude Code session, the CI
-workflow on GitHub, installing from a GitHub URL (only `file:` paths were tried), a real
-`gh pr create` or `gh pr edit`, the interactive prompts in a real terminal, and a real
-Playwright run producing the screenshots.
+Two parallel agents in worktrees of their own were run in a live Claude Code session: each was
+held to verify, committed, and was merged and verified again.
+
+Not exercised yet: the independent verifier and the skills inside a live Claude Code session,
+agents started by a Workflow, the CI workflow on GitHub, installing from a GitHub URL (only
+`file:` paths were tried), a real `gh pr create` or `gh pr edit`, the interactive prompts in a
+real terminal, and a real Playwright run producing the screenshots.
 
 ## Working on the harness
 
 ```bash
+npm install        # typescript and jscpd, the tools the budgets and duplication figures borrow
 node --test        # puts the package into scratch repositories and drives every hook
 ```
 
-The tests need no network and no dependencies. They make commits, but only inside
-temporary repositories they create.
+The package itself has no runtime dependencies; the two dev dependencies stand in for a
+project's own copies in the tests. The tests need no network. They make commits, but only
+inside temporary repositories they create.
 
 | Path | What it is |
 |---|---|
@@ -747,11 +906,18 @@ temporary repositories they create.
 | `src/report.mjs`, `src/lib/decisions.mjs` | The decision log and its report |
 | `src/verify.mjs` | The gate, in its three tiers |
 | `src/lib/changes.mjs`, `src/lib/glob.mjs` | What changed since the base, staged files, added lines; path globs |
-| `src/lib/comments.mjs`, `src/lib/coverage.mjs` | The comments rule and changed-line coverage |
+| `src/lib/comments.mjs`, `src/lib/coverage.mjs` | The comments and markers rules; changed-line coverage |
+| `src/lib/source.mjs`, `src/lib/size.mjs`, `src/lib/migrations.mjs` | Source files and lines of code; the line limit; migration order |
+| `src/lib/figures.mjs`, `src/lib/baseline.mjs` | The ratchet's figures (suppressions, coverage, budgets, duplication); CI's check that the baseline was not loosened |
+| `src/audit.mjs`, `src/bundle.mjs` | The dependency audit (osv-scanner) and the bundle ceilings |
+| `src/blast-radius.mjs`, `src/lib/blast.mjs` | What a branch could break outside its diff |
+| `src/lib/languages.mjs` | Each language's files, tests, skips, markers and suppressions |
+| `src/lib/failures.mjs`, `src/lib/retries.mjs` | Test counts and failing names per runner; the no-retries rule |
+| `src/lib/feature-map.mjs`, `src/lib/changelog.mjs` | The feature map and its recipes; the changelog entry |
 | `src/lib/detect.mjs`, `src/lib/prompt.mjs` | Stack, workspace, base branch and hook-manager detection; terminal questions |
 | `src/pr.mjs`, `src/promote.mjs`, `src/check-pr.mjs` | The pull request commands, and CI's check of one |
 | `src/setup.mjs`, `src/lib/hooks-path.mjs` | Switch the git hooks on |
-| `src/hooks/stop-verify.mjs` | The session-start, user-prompt and Stop hooks |
+| `src/hooks/stop-verify.mjs` | The session-start, user-prompt, Stop and SubagentStop hooks |
 | `src/hooks/bash-guard.mjs`, `src/hooks/edit-guard.mjs` | The guards on shell commands and file edits |
 | `src/hooks/git-hook.mjs`, `templates/githooks/shim.sh` | The git hook rules, and the shim `init` commits to `.githooks/` |
 | `src/lib/rules.mjs` | The branch and commit rules. Every hook, `pr` and CI read this one file |

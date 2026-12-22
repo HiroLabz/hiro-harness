@@ -2,7 +2,10 @@
 // execute and never what is only mentioned.
 //
 // parseCommands(text) returns every simple command as a list of words, with quotes
-// resolved. A quoted string is one word, so `git commit -m "gh pr create"` is a `git`
+// resolved. Each list also carries `redirects` (the files its `>`, `>>` and `&>` write) and
+// `env` (the NAME=value assignments in front of it), and starts at the program that runs:
+// shell keywords (`if`, `!`, `{`, `do`) and wrappers (`sudo`, `timeout 60`, `xargs -0`) are
+// dropped. A quoted string is one word, so `git commit -m "gh pr create"` is a `git`
 // command with four words and no `gh` command. Heredoc bodies are skipped. Commands inside
 // $(...) and backticks are returned too, because they do run.
 //
@@ -63,18 +66,23 @@ export function parseCommands(text) {
 
   function parse(source) {
     let words = [];
+    let redirects = [];
     let word = null;
     let pending = [];
+    let redirecting = false;
     let i = 0;
 
     const endWord = () => {
-      if (word !== null) words.push(word);
+      if (word !== null) (redirecting ? redirects : words).push(word);
+      if (word !== null) redirecting = false;
       word = null;
     };
     const endCommand = () => {
       endWord();
-      if (words.length > 0) commands.push(words);
+      if (words.length > 0 || redirects.length > 0) commands.push(withFacts(words, redirects, []));
       words = [];
+      redirects = [];
+      redirecting = false;
     };
     const add = (value) => {
       word = (word ?? '') + value;
@@ -131,6 +139,22 @@ export function parseCommands(text) {
         endCommand();
         i = pending.length > 0 ? skipHeredocs(source, i + 1, pending) : i + 1;
         pending = [];
+      } else if (ch === '>' || (ch === '&' && source[i + 1] === '>')) {
+        // An output redirect: `>`, `>>`, `>|`, `&>`, `2>`. A leading fd number is not a word;
+        // `>&2` duplicates a descriptor and writes no file.
+        if (ch === '&') i++;
+        if (word !== null && /^\d+$/.test(word)) word = null;
+        else endWord();
+        i++;
+        if (source[i] === '>' || source[i] === '|') i++;
+        // `>&2` and `>&-` copy or close a descriptor; `>& file` writes a file.
+        if (source[i] === '&' && /[\d-]/.test(source[i + 1] ?? '')) {
+          i++;
+          while (/[\d-]/.test(source[i] ?? '')) i++;
+        } else {
+          if (source[i] === '&') i++;
+          redirecting = true;
+        }
       } else if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')') {
         endCommand();
         i++;
@@ -149,19 +173,60 @@ export function parseCommands(text) {
   }
 
   parse(String(text ?? ''));
-  return commands.map(stripPrefix).filter((words) => words.length > 0);
+  return commands.map(stripPrefix).filter((words) => words.length > 0 || words.redirects.length > 0);
 }
 
-const WRAPPERS = new Set(['sudo', 'command', 'env', 'exec', 'time', 'nohup']);
+// Shell keywords that can stand in front of a command: `if git …`, `! git …`, `do git …`.
+const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', 'time']);
+// Programs that run the rest of their words as a command, and the options of theirs that
+// take a value (so the value is not read as the program).
+const WRAPPERS = new Map([
+  ['sudo', ['-u', '-g', '-C', '-D', '-h', '-p', '-U']],
+  ['command', []],
+  ['exec', ['-a']],
+  ['nohup', []],
+  ['env', ['-u', '-C', '-S', '--unset', '--chdir', '--split-string']],
+  ['nice', ['-n', '--adjustment']],
+  ['timeout', ['-s', '-k', '--signal', '--kill-after']],
+  ['xargs', ['-a', '-d', '-E', '-e', '-I', '-i', '-L', '-l', '-n', '-P', '-s', '--arg-file', '--delimiter', '--max-args', '--max-procs', '--replace']],
+  ['stdbuf', ['-i', '-o', '-e']],
+]);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-// Drops leading `NAME=value` assignments and wrappers such as `sudo`, so words[0] is the
-// program that runs.
+// Drops leading `NAME=value` assignments (kept in `env`), shell keywords and wrappers such
+// as `sudo` or `timeout 60`, so words[0] is the program that runs.
 function stripPrefix(words) {
+  const env = [];
   let start = 0;
-  while (start < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[start]) || WRAPPERS.has(words[start]))) {
-    start++;
+  while (start < words.length) {
+    const word = words[start];
+    if (ASSIGNMENT.test(word)) {
+      env.push(word);
+      start++;
+    } else if (KEYWORDS.has(word)) {
+      start++;
+    } else if (WRAPPERS.has(word)) {
+      const valued = WRAPPERS.get(word);
+      start++;
+      while (start < words.length && words[start].startsWith('-') && words[start] !== '--') {
+        start += valued.includes(words[start]) ? 2 : 1;
+      }
+      if (words[start] === '--') start++;
+      // timeout's first operand is the duration; env's are more assignments.
+      if (word === 'timeout' && start < words.length) start++;
+    } else {
+      break;
+    }
   }
-  return words.slice(start);
+  return withFacts(words.slice(start), words.redirects ?? [], env);
+}
+
+// The redirects and assignments ride on the word list as non-enumerable properties, so a
+// command still compares and prints as its plain list of words.
+function withFacts(words, redirects, env) {
+  Object.defineProperty(words, 'redirects', { value: redirects, enumerable: false });
+  Object.defineProperty(words, 'env', { value: env, enumerable: false });
+  return words;
 }
 
 // For a `git` command: its subcommand, that subcommand's arguments, and any `-c key=value`
@@ -171,8 +236,9 @@ export function gitInvocation(words) {
   const configs = [];
   let i = 1;
   while (i < words.length && words[i].startsWith('-')) {
-    if (words[i] === '-c') configs.push(words[i + 1] ?? '');
-    i += words[i] === '-c' || words[i] === '-C' ? 2 : 1;
+    if (words[i] === '-c' || words[i] === '--config-env') configs.push(words[i + 1] ?? '');
+    else if (words[i].startsWith('--config-env=')) configs.push(words[i].slice('--config-env='.length));
+    i += ['-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace'].includes(words[i]) ? 2 : 1;
   }
   return { sub: words[i] ?? '', args: words.slice(i + 1), configs };
 }

@@ -1,4 +1,5 @@
 import { languageOf } from './languages.mjs';
+import { isSource } from './source.mjs';
 
 // The comments rule, on added lines only so adopting it never fails on old code: no TODO,
 // FIXME, XXX or HACK left in a comment, and no comment that switches a check off for the
@@ -8,11 +9,13 @@ import { languageOf } from './languages.mjs';
 // the line or the line above records a person's exception.
 const ALLOW = /harness-allow:\s*\S/;
 
-export function commentProblems(added, readFile) {
+// With checks.markers "all", the markers are judged in every file (markerProblems) and
+// this rule keeps only the switches on added lines.
+export function commentProblems(added, readFile, { markers = true } = {}) {
   const problems = [];
   for (const [file, lines] of added) {
-    const marker = languageOf(file)?.marker;
-    if (!marker) continue;
+    const language = languageOf(file);
+    if (!language) continue;
     let source;
     try {
       source = readFile(file).split('\n');
@@ -21,11 +24,27 @@ export function commentProblems(added, readFile) {
     }
     for (const number of [...lines].sort((a, b) => a - b)) {
       const text = source[number - 1] ?? '';
-      const match = marker.exec(text);
+      const match = (markers ? language.todo.exec(text) : null) ?? language.off.exec(text);
       if (!match) continue;
       if (ALLOW.test(text) || ALLOW.test(source[number - 2] ?? '')) continue;
-      problems.push({ file, line: number, marker: match[1] ?? match[2], text: text.trim() });
+      problems.push({ file, line: number, marker: match[1], text: text.trim() });
     }
+  }
+  return problems;
+}
+
+// checks.markers "all": a TODO, FIXME, XXX or HACK comment in any source file.
+export function markerProblems(files, readFile) {
+  const problems = [];
+  for (const file of files) {
+    if (!isSource(file)) continue;
+    const { todo } = languageOf(file);
+    const source = readFile(file).split('\n');
+    source.forEach((text, index) => {
+      const match = todo.exec(text);
+      if (!match || ALLOW.test(text) || ALLOW.test(source[index - 1] ?? '')) return;
+      problems.push({ file, line: index + 1, marker: match[1], text: text.trim() });
+    });
   }
   return problems;
 }

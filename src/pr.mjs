@@ -10,8 +10,11 @@
 //   - the PR targets the base branch in harness.config.json
 //   - the title follows the commit convention: it becomes the squash commit
 //   - the body names the ClickUp task, every acceptance criterion is ticked with the
-//     evidence of how it was checked (`- [x] <criterion> — <evidence>`), and the
-//     "AI review" section says what the review found
+//     evidence of how it was checked (`- [x] <criterion> — <evidence>`), the
+//     "Blast radius" section names the fact the change is safe because of (or says None),
+//     and the "AI review" section says what the review found
+//   - with pr.requireTestSteps on and a feat or fix commit on the branch: a "Test steps"
+//     section with numbered steps a person can follow in the running app
 //   - with e2e.requireScreenshots on: the "Screenshots" section lists at least one image
 //     that exists in this checkout, so a Playwright run really produced it
 // Then it appends a "Verification" section with verify's summary lines and the commit they
@@ -21,6 +24,8 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, script } from './lib/config.mjs';
+import { baseRef, changedFiles, mergeBase, userVisibleCommits } from './lib/changes.mjs';
+import { FEATURES_DIR } from './lib/feature-map.mjs';
 import { coveringPass, currentBranch, fingerprint, repoRoot } from './lib/git.mjs';
 import { matchesAny } from './lib/glob.mjs';
 import { logDecision } from './lib/decisions.mjs';
@@ -59,6 +64,7 @@ function section(body, heading) {
 const problems = prProblems(root, config);
 const unverified = verdictProblem(root, config);
 if (unverified) problems.push(unverified);
+const warnings = [];
 const updating = args.includes('--update');
 const number = option('--update');
 if (updating && !/^\d+$/.test(number ?? '')) {
@@ -157,6 +163,49 @@ if (body) {
       }
     }
   }
+  // The blast-radius method's result. Templates written before 0.5.0 call it "Affected
+  // boundaries", where "None" was a fine answer: that heading still passes on any answer,
+  // with a nudge to rename it.
+  const blast = section(body, 'Blast radius');
+  const legacy = blast === null ? section(body, 'Affected boundaries') : null;
+  if (blast === null && legacy === null) {
+    problems.push('The body needs a "## Blast radius" section: what this could break outside its own diff. Follow the blast-radius method (engineering skill), then write "Safe because: <the one fact> — <how it was proven, or unproven>", or "None: <why>" for a change that reaches nothing outside its feature.');
+  } else if (blast === null) {
+    if (!legacy.replace(/<[^>\n]*>/g, '').trim()) problems.push('The "## Affected boundaries" section is empty. Rename it "## Blast radius", follow the blast-radius method (engineering skill), and write "Safe because: <the one fact> — <how it was proven, or unproven>", or "None: <why>".');
+    else warnings.push('The body uses "## Affected boundaries"; the harness now calls it "## Blast radius" and expects a "Safe because:" line in it. Rename the heading in .github/pull_request_template.md.');
+  } else {
+    // One line, "Safe because: <fact> — <proof>" or "None: <why>", bold or in a list. The
+    // fact itself must be words, not a placeholder (<the one fact>) or dots.
+    const answer = blast
+      .split('\n')
+      .map((line) => /^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?(safe because|none)[ \t]*(?::(?:\*\*|__)?|(?:\*\*|__)?[ \t]+[—–-])[ \t]*(.*)$/i.exec(line))
+      .find(Boolean);
+    const fact = (answer?.[2] ?? '').replace(/<[^>\n]*>/g, '').split(/[ \t]+[—–-][ \t]+/)[0];
+    const words = fact.match(/[\p{L}\p{N}]+/gu) ?? [];
+    if (!blast.replace(/<[^>\n]*>/g, '').trim()) {
+      problems.push('The "## Blast radius" section is empty. Follow the blast-radius method (engineering skill) and write "Safe because: <the one fact> — <how it was proven, or unproven>", or "None: <why>".');
+    } else if (!answer || words.length < 2) {
+      problems.push('The "## Blast radius" section needs a "Safe because: <the one fact> — <how it was proven, or unproven>" line, or "None: <why>" for a change that reaches nothing outside its feature, with the fact or the reason written out on that line.');
+    } else if (/^safe because$/i.test(answer[1])) {
+      // The proof is what a reviewer can't redo from the PR alone, so its absence is named.
+      const proof = (answer[2] ?? '').replace(/<[^>\n]*>/g, '').split(/[ \t]+[—–-][ \t]+/).slice(1).join(' — ').trim();
+      if (!proof) warnings.push('The "Safe because" line gives no proof. Add " — <the test, the command and its output>" (`hiro-harness blast-radius` lists what to check), or " — unproven" so the reviewer knows.');
+      else if (/^unproven\b/i.test(proof)) warnings.push('The blast radius is unproven. A reviewer will have to check it by hand: a small test or script that calls the real code would prove it.');
+    }
+  }
+  // pr.requireTestSteps: a branch that changes what a user sees says how a person sees it.
+  if (config.pr?.requireTestSteps) {
+    const since = mergeBase(root, baseRef(root, { ...config, branches: { ...config.branches, base } }));
+    if (userVisibleCommits(root, since).length > 0) {
+      const steps = (section(body, 'Test steps') ?? '').replace(/<[^>\n]*>/g, '');
+      if (!/^[ \t]*1\.[ \t]+[\p{L}\p{N}`"]/mu.test(steps)) {
+        const dir = config.featureMap?.dir ?? FEATURES_DIR;
+        const recipes = changedFiles(root, since).filter((file) => file.startsWith(`${dir}/`) && file.endsWith('.md') && !file.endsWith('/README.md'));
+        const named = recipes.length > 0 ? `: ${recipes.map((file) => file.slice(dir.length + 1)).join(', ')}` : ` in ${dir}`;
+        problems.push(`The body needs a "## Test steps" section with numbered steps a person can follow in the running app to see this change work ("1. Sign in as …", "2. …"), because this branch has feat or fix commits. Name the feature recipe(s) this branch changed${named}, and follow their steps.`);
+      }
+    }
+  }
   if (!section(body, 'AI review')) {
     problems.push('The "## AI review" section is empty. Run the AI review (/code-review in Claude Code) before a person reviews, and say what it found and what you changed.');
   }
@@ -185,6 +234,8 @@ if (problems.length > 0) {
   console.error(`Refused: this pull request is not ready.\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
   process.exit(1);
 }
+
+for (const warning of warnings) console.error(`Note: ${warning}`);
 
 const pass = coveringPass(root, fingerprint(root), config.verify.docsOnly, matchesAny);
 if (!pass?.summary) {

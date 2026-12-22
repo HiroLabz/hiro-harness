@@ -117,3 +117,26 @@ test('the lefthook snippet hands pre-push its stdin, and doctor checks for it', 
   writeFileSync(join(cwd, 'lefthook.yml'), ['pre-commit', 'commit-msg', 'pre-push'].map((hook) => `${hook}:\n  commands:\n    hiro-harness:\n      run: sh .githooks/${hook}\n`).join(''));
   assert.match(harness(cwd, 'doctor').stdout, /✗ hooks-path: .*use_stdin/);
 });
+
+test('init --hooks lefthook writes lefthook.yml calling the harness, and hands the hooks over from core.hooksPath', () => {
+  const cwd = project();
+  assert.equal(git(cwd, 'config', '--get', 'core.hooksPath').stdout.trim(), '.githooks');
+  const result = harness(cwd, 'init', ['--hooks', 'lefthook']);
+  assert.equal(result.status, 0, result.stderr);
+  const yml = readFileSync(join(cwd, 'lefthook.yml'), 'utf8');
+  assert.match(yml, /pre-commit:[\s\S]*run: sh \.githooks\/pre-commit/);
+  assert.match(yml, /commit-msg:[\s\S]*run: sh \.githooks\/commit-msg \{1\}/);
+  assert.match(yml, /pre-push:[\s\S]*run: sh \.githooks\/pre-push \{1\} \{2\}[\s\S]*use_stdin: true/);
+  assert.equal(readJson(cwd, 'harness.config.json').hooks, 'lefthook');
+  assert.equal(git(cwd, 'config', '--get', 'core.hooksPath').stdout.trim(), '', 'lefthook installs into .git/hooks, which core.hooksPath would hide');
+  assert.match(result.stdout, /pnpm exec lefthook install/);
+
+  // Until lefthook has installed its hooks, doctor says the hooks are off and how to fix it.
+  const doctor = harness(cwd, 'doctor');
+  assert.match(doctor.stdout + doctor.stderr, /lefthook has not installed the git hooks.*pnpm exec lefthook install/s);
+
+  // A second run keeps the project's own lefthook.yml.
+  writeFileSync(join(cwd, 'lefthook.yml'), `${yml}\n# ours\n`);
+  harness(cwd, 'init', ['--hooks', 'lefthook']);
+  assert.match(readFileSync(join(cwd, 'lefthook.yml'), 'utf8'), /# ours/);
+});
