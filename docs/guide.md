@@ -96,9 +96,9 @@ From a local checkout of this repository, run it by path; it installs itself as
 node ~/Developer/hirolabz/hiro-harness/bin/hiro-harness.mjs install
 ```
 
-The repository is private: git needs read access to it on your machine (`gh auth setup-git`, or
-an SSH key), and CI needs a `HARNESS_TOKEN` secret, a fine-grained token that can read its
-contents. The CI workflow `init` writes already uses it. A Dart, PHP or Python
+The repository is public, so neither your machine nor CI needs a token to install it. Only if
+you install from a private copy does CI need a `HARNESS_TOKEN` secret, a fine-grained token that
+can read its contents; the CI workflow `init` writes already uses it. A Dart, PHP or Python
 repository gets a small private `package.json`, only to install and run the harness. A home
 folder, or a plain folder that holds other repositories, is refused.
 
@@ -821,8 +821,6 @@ nobody can skip.
 - **Protect the branches in GitHub** and require the `gate` check. Without that, CI
   reports a red run but can't stop the merge. `gate` fails when verify fails, is skipped or
   is cancelled.
-- **CI access:** add a `HARNESS_TOKEN` secret, a fine-grained token that can read the harness's
-  private repository.
 - **Give CI what the tests need:** a database, environment variables. The workflow is a
   starting point.
 - **Add checks when a mistake repeats.** In this order: a type, a lint or boundary rule, a

@@ -20,8 +20,7 @@ npx github:HiroLabz/hiro-harness install
 ```
 
 Run it at the root of your repository. It detects the stack, asks what it can't detect, writes its
-files and checks them. The repository is private: git needs read access to it on your machine
-(`gh auth setup-git`, or an SSH key), and CI needs a `HARNESS_TOKEN` secret. Then:
+files and checks them. Then:
 
 ```bash
 npm run verify     # or pnpm, yarn, bun
