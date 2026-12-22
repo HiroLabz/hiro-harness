@@ -309,3 +309,55 @@ test('pr.requireTestSteps: off, a branch with no feat or fix, and no base branch
   const noBase = pr(cwd, withoutSteps, 'fix: mend a thing');
   assert.doesNotMatch(noBase.stderr, /Test steps/);
 });
+
+// --- reuse: the checks a commit or a docs edit can turn on the same code ---------------------
+
+// As a developer's machine: verify never reuses a pass in CI.
+const reuse = (cwd) => {
+  const { CI, ...env } = process.env;
+  return harness(cwd, 'verify', ['--changed', '--reuse'], { env });
+};
+
+test('--reuse still wants the changelog entry a feat commit made necessary after the pass', () => {
+  const cwd = withChangelog();
+  writeFileSync(join(cwd, 'a.txt'), 'one');
+  assert.equal(reuse(cwd).status, 0);
+  assert.match(reuse(cwd).stdout, /reused: this exact tree passed/);
+  assert.equal(commitAll(cwd, 'feat: add a thing').status, 0);
+  const result = reuse(cwd);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /changelog: FAILED\nCHANGELOG\.md has no new line/);
+});
+
+test('--reuse still checks a recipe written after the pass', () => {
+  const cwd = withRecipes({ require: false });
+  writeFileSync(join(cwd, 'a.txt'), 'one');
+  assert.equal(reuse(cwd).status, 0);
+  write(cwd, `${FEATURES}/sign-in.md`, recipe(' See `src/app/gone/page.tsx`.'));
+  const broken = reuse(cwd);
+  assert.equal(broken.status, 1, broken.stdout);
+  assert.match(broken.stderr, /feature map: FAILED\n.*names `src\/app\/gone\/page\.tsx`, which does not exist/);
+
+  write(cwd, `${FEATURES}/sign-in.md`, recipe(' Then press Enter.'));
+  const sound = reuse(cwd);
+  assert.equal(sound.status, 0, sound.stderr);
+  assert.match(sound.stdout, /reused: this exact tree passed/);
+  assert.doesNotMatch(sound.stdout, /--- check/);
+});
+
+test('--reuse still wants a spec change once the commit that waived it is reworded', () => {
+  const cwd = project();
+  configure(cwd, (config) => {
+    config.e2e = { ...config.e2e, requireSpecUpdate: true, appPaths: ['src/**'] };
+  });
+  newBase(cwd, 'chore: specs follow the app');
+  write(cwd, PAGE, 'export default function Page() { return null; }\n');
+  assert.equal(commitAll(cwd, 'refactor: move the page\n\nE2E-Not-Needed: nobody can see it').status, 0);
+  const waived = reuse(cwd);
+  assert.equal(waived.status, 0, waived.stderr);
+  assert.match(waived.stdout, /e2e spec update: PASSED \(waived: /);
+  assert.equal(git(cwd, 'commit', '--amend', '-q', '-m', 'refactor: move the page').status, 0);
+  const result = reuse(cwd);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /e2e spec update: FAILED\n {2}src\/app\/sign-in\/page\.tsx/);
+});

@@ -279,6 +279,27 @@ test('verify --check fails a figure loosened by hand, unless a person approved i
   assert.equal(approved.status, 0, approved.stderr);
 });
 
+test('verify --check fails a baseline whose maxLinesExempt was deleted: that is not first adoption', () => {
+  const cwd = withBase({ 'src/big.ts': lines(12) }, (config) => {
+    config.checks = { ...config.checks, maxLines: { limit: 10, ignore: ['.claude/**'] } };
+  });
+  const adopting = harness(cwd, 'verify', ['--check']);
+  assert.equal(adopting.status, 0, adopting.stderr);
+  assert.equal(harness(cwd, 'verify').status, 0);
+  commitAll(cwd, 'chore: adopt');
+  git(cwd, 'branch', '-f', 'development', 'HEAD');
+  const { maxLinesExempt, ...rest } = readJson(cwd, 'harness.baseline.json');
+  assert.deepEqual(maxLinesExempt, { 'src/big.ts': 12 });
+
+  writeJson(cwd, 'harness.baseline.json', rest);
+  writeFileSync(join(cwd, 'src/big.ts'), lines(40));
+  const removed = harness(cwd, 'verify', ['--check']);
+  assert.equal(removed.status, 1, removed.stdout);
+  assert.match(removed.stderr, /baseline: FAILED\n {2}maxLinesExempt removed: without it every file over the line limit passes as first adoption/);
+  rmSync(join(cwd, 'harness.baseline.json'));
+  assert.match(harness(cwd, 'verify', ['--check']).stderr, /maxLinesExempt removed/, 'deleting the whole file is the same');
+});
+
 test('verify --check with no base branch fails: the ratchet would measure nothing', () => {
   const cwd = project();
   git(cwd, 'branch', '-D', 'development');
@@ -315,6 +336,25 @@ test('audit fails on a HIGH or CRITICAL advisory and passes on a moderate one', 
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /audit: PASSED \(no high or worse advisory in pnpm-lock\.yaml; 1 below high\)/);
   assert.equal(harness(cwd, 'audit', ['--severity', 'moderate'], { env: osvStub({ results: [{ packages: [pkg('glob', [['GHSA-2', '6.3']])] }] }) }).status, 1);
+});
+
+test('audit fails on an advisory with no severity, malware included, at any floor', () => {
+  const cwd = project();
+  writeFileSync(join(cwd, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  const env = osvStub({ results: [{ packages: [pkg('evil', [['MAL-2026-1', '']]), pkg('vague', [['PYSEC-1', undefined]]), pkg('glob', [['GHSA-2', '6.3']])] }] });
+  for (const args of [[], ['--severity', 'critical']]) {
+    const result = harness(cwd, 'audit', args, { env });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /audit: FAILED\n {2}evil@1\.0\.0 {2}MAL-2026-1 {2}unknown severity\n {2}vague@1\.0\.0 {2}PYSEC-1 {2}unknown severity\n\n/);
+    assert.doesNotMatch(result.stderr, /glob/);
+  }
+
+  // No score, but the database's own word for it: that is a known severity.
+  const worded = pkg('worded', [['GHSA-3', '']]);
+  worded.vulnerabilities[0].database_specific = { severity: 'MODERATE' };
+  const known = harness(cwd, 'audit', [], { env: osvStub({ results: [{ packages: [worded] }] }) });
+  assert.equal(known.status, 0, known.stderr);
+  assert.match(known.stdout, /1 below high/);
 });
 
 test('audit without osv-scanner, or when the scanner itself fails, fails and says why', () => {

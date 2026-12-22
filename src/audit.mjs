@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// audit: no dependency with a known HIGH or CRITICAL vulnerability, from osv-scanner.
+// audit: no dependency with a known HIGH or CRITICAL vulnerability, from osv-scanner. An
+// advisory with no severity (malware, MAL-*, has none) fails too: nothing says it is minor.
 //
 //   hiro-harness audit [--lockfile pnpm-lock.yaml] [--severity high|critical|moderate]
 //
@@ -48,7 +49,7 @@ try {
   fail(`osv-scanner's output is not JSON: ${error.message}`);
 }
 
-// A CVSS base score's band, else the advisory database's own word for it.
+// A CVSS base score's band, else the advisory database's own word for it; -1 when neither.
 function rank(score, vulnerabilities) {
   const n = Number.parseFloat(score);
   if (Number.isFinite(n)) return n >= 9 ? 3 : n >= 7 ? 2 : n >= 4 ? 1 : 0;
@@ -64,7 +65,7 @@ for (const result of report.results ?? []) {
     for (const group of pkg.groups ?? []) {
       const vulnerabilities = (pkg.vulnerabilities ?? []).filter((v) => group.ids.includes(v.id));
       const level = rank(group.max_severity, vulnerabilities);
-      if (level >= floor) found.push(`  ${pkg.package.name}@${pkg.package.version}  ${group.ids[0]}  ${NAME[level] ?? 'unknown'}${group.max_severity ? ` (${group.max_severity})` : ''}`);
+      if (level >= floor || level < 0) found.push(`  ${pkg.package.name}@${pkg.package.version}  ${group.ids[0]}  ${NAME[level] ?? 'unknown severity'}${group.max_severity ? ` (${group.max_severity})` : ''}`);
       else below++;
     }
   }

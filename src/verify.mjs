@@ -67,7 +67,8 @@ const changed = args.includes('--changed');
 const fast = args.includes('--fast');
 const check = args.includes('--check');
 // The git hooks pass --reuse: a tree that already passed this tier against this base (the
-// Stop hook ran it a minute ago) is not run again. Never in CI, with --check or --allow-drop.
+// Stop hook ran it a minute ago) runs only the checks its commits, name and docs can change.
+// Never in CI, with --check or --allow-drop.
 const reuse = args.includes('--reuse');
 const dropIndex = args.indexOf('--allow-drop');
 const dropReason = dropIndex >= 0 ? (args[dropIndex + 1] ?? '').trim() : null;
@@ -154,17 +155,6 @@ if (changed) {
     summary.push(`note: ${trigger} changed, so this is a full run`);
     mode = 'full';
     changedList = null;
-  }
-}
-
-// --- reuse a pass on this exact tree -------------------------------------------------------
-if (reuse && !check && dropIndex < 0 && !process.env.CI && (changed || mode === 'full')) {
-  const stamp = fingerprint(root);
-  const modes = mode === 'full' ? ['full'] : ['full', 'changed'];
-  const pass = stamp ? coveringPass(root, stamp, config.verify.docsOnly, matchesAny, modes) : null;
-  if (pass?.summary && pass.summary.base === since) {
-    console.log(`verify (${changed ? 'changed' : mode}): PASSED (reused: this exact tree passed at ${pass.summary.at ?? 'an earlier run'}, against the same base)`);
-    process.exit(0);
   }
 }
 
@@ -262,6 +252,38 @@ if (config.changelog?.file) {
   summary.push(`changelog: ${result.note.startsWith('skipped') ? result.note : `PASSED (${result.note})`}`);
 }
 
+// --- app changes come with spec changes ------------------------------------------------------
+// Before the reuse below: a commit's waiver trailer can come or go on the same tree.
+if (config.e2e.requireSpecUpdate) {
+  if (!since) summary.push('e2e spec update: skipped (no base branch to compare with)');
+  else {
+    const { app, waived } = appChangesWithoutSpec(root, config, changedFiles(root, since), since);
+    if (app.length > 0) {
+      fail(
+        'e2e spec update',
+        `${app.slice(0, 15).map((file) => `  ${file}`).join('\n')}${app.length > 15 ? `\n  … and ${app.length - 15} more` : ''}\n\n` +
+          'This branch changes app code and no e2e spec. Add or update the spec that proves the change under e2e/: ' +
+          'a renamed label, a new field, a changed response all change what a spec must check. ' +
+          `If a person decides the change needs none (a refactor nobody can see), they add a commit with the trailer \`${E2E_WAIVER}: <reason>\`. That is a person's decision, never an agent's.`,
+      );
+    }
+    summary.push(`e2e spec update: PASSED (${waived ? `waived: ${waived}` : 'app changes come with spec changes'})`);
+  }
+}
+
+// --- reuse a pass on this exact tree -------------------------------------------------------
+// The checks above also read the branch's commits, its name and its docs, which can change
+// while the recorded pass still covers the code, so they run every time.
+if (reuse && !check && dropIndex < 0 && !process.env.CI && (changed || mode === 'full')) {
+  const stamp = fingerprint(root);
+  const modes = mode === 'full' ? ['full'] : ['full', 'changed'];
+  const pass = stamp ? coveringPass(root, stamp, config.verify.docsOnly, matchesAny, modes) : null;
+  if (pass?.summary && pass.summary.base === since) {
+    label = `reused: this exact tree passed at ${pass.summary.at ?? 'an earlier run'}, against the same base`;
+    finish(true);
+  }
+}
+
 // --- the baseline --------------------------------------------------------------------------
 // harness.baseline.json holds what a person decided: the recorded drops and the specs
 // exempt from screenshots. The counts are never stored; they are measured at the base.
@@ -348,24 +370,6 @@ if (config.e2e.pageRoutes || config.e2e.apiRoutesCommand) {
   }
   const older = routesExempt.length > 0 ? `; ${routesExempt.length} older routes are exempt in ${BASELINE}` : '';
   summary.push(`e2e routes: PASSED (${coverage.counted.page} pages, ${coverage.counted.api} API paths, each visited by a spec${older})`);
-}
-
-// --- 2d. app changes come with spec changes -------------------------------------------------
-if (config.e2e.requireSpecUpdate) {
-  if (!since) summary.push('e2e spec update: skipped (no base branch to compare with)');
-  else {
-    const { app, waived } = appChangesWithoutSpec(root, config, changedFiles(root, since), since);
-    if (app.length > 0) {
-      fail(
-        'e2e spec update',
-        `${app.slice(0, 15).map((file) => `  ${file}`).join('\n')}${app.length > 15 ? `\n  … and ${app.length - 15} more` : ''}\n\n` +
-          'This branch changes app code and no e2e spec. Add or update the spec that proves the change under e2e/: ' +
-          'a renamed label, a new field, a changed response all change what a spec must check. ' +
-          `If a person decides the change needs none (a refactor nobody can see), they add a commit with the trailer \`${E2E_WAIVER}: <reason>\`. That is a person's decision, never an agent's.`,
-      );
-    }
-    summary.push(`e2e spec update: PASSED (${waived ? `waived: ${waived}` : 'app changes come with spec changes'})`);
-  }
 }
 
 // --- 3. the ratchet ------------------------------------------------------------------------

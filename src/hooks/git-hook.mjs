@@ -7,7 +7,8 @@
 //   commit-msg   the message follows the commit convention, and carries the issue id
 //                (added as a `Refs:` trailer from the branch name when it's missing)
 //   pre-push     no pushes to a protected branch that already exists on the remote, and no
-//                pushes of a branch whose name breaks the pattern
+//                pushes of a branch whose name breaks the pattern; with verify.prePush,
+//                the changed tier passes on the pushed commit, which must be checked out
 //
 // Protected branches change through pull requests. The first commit and the first push of
 // a new repository are let through, so a project can be started.
@@ -128,6 +129,21 @@ if (hook === 'pre-push') {
   const pushing = lines.some((line) => !/^0+$/.test(line.split(' ')[1] ?? ''));
   if (config.verify.prePush && pushing) {
     const env = withoutGitHookEnv(root);
+    const head = git(root, ['rev-parse', 'HEAD'], { env }).out;
+    const elsewhere = lines.flatMap((line) => {
+      const [localRef, localSha, remoteRef] = line.split(' ');
+      if (/^0+$/.test(localSha ?? '')) return [];
+      // An annotated tag is its own object: judge the commit it names.
+      const commit = git(root, ['rev-parse', '--verify', '-q', `${localSha}^{commit}`], { env }).out;
+      if (commit && commit === head) return [];
+      // A tag on a commit the remote already has publishes no new code.
+      if (commit && remoteRef.startsWith('refs/tags/')) {
+        const unpublished = git(root, ['rev-list', '-1', commit, '--not', `--remotes=${hookArgs[0] ?? 'origin'}`], { env });
+        if (unpublished.ok && unpublished.out === '') return [];
+      }
+      return [`pre-push verifies the commit that is checked out, and ${localRef.replace(/^refs\/(heads|tags)\//, '')} is at ${(commit || localSha).slice(0, 9)}, which is not it. Switch to that commit, then push it on its own.`];
+    });
+    if (elsewhere.length > 0) refuse(elsewhere);
     const dirty = git(root, ['status', '--porcelain', '--untracked-files=normal'], { env }).out.split('\n').filter(Boolean).map((line) => line.slice(3));
     if (dirty.length > 0) {
       const list = `${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ', …' : ''}`;

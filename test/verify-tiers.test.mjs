@@ -304,3 +304,41 @@ test('pre-push with verify.prePush runs the changed tier on what is pushed', () 
   assert.notEqual(dirty.status, 0);
   assert.match(dirty.stderr, /pre-push verifies what you push, and the working tree holds more: wip\.ts\. Commit it, or stash it \(git stash -u\), push, then git stash pop/);
 });
+
+test('pre-push with verify.prePush refuses a commit that is not the one checked out', () => {
+  const cwd = project();
+  const remote = mkdtempSync(join(tmpdir(), 'harness-remote-'));
+  git(remote, 'init', '-q', '--bare');
+  git(cwd, 'remote', 'add', 'origin', remote);
+  const config = readJson(cwd, 'harness.config.json');
+  writeJson(cwd, 'harness.config.json', { ...config, verify: { ...config.verify, prePush: true } });
+  commitAll(cwd, 'chore: verify on push');
+  const published = git(cwd, 'rev-parse', 'HEAD').stdout.trim();
+
+  const FAILING = 'feature/ABC-124-break-it';
+  git(cwd, 'switch', '-q', '-c', FAILING);
+  writeFileSync(join(cwd, 'state'), 'fail');
+  git(cwd, 'add', 'state');
+  assert.equal(git(cwd, '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'feat: break it').status, 0);
+  const failing = git(cwd, 'rev-parse', 'HEAD').stdout.trim();
+  git(cwd, 'switch', '-q', BRANCH);
+
+  const refused = git(cwd, 'push', '-q', 'origin', FAILING);
+  assert.notEqual(refused.status, 0, refused.stdout + refused.stderr);
+  assert.ok(refused.stderr.includes(`pre-push verifies the commit that is checked out, and ${FAILING} is at ${failing.slice(0, 9)}, which is not it. Switch to that commit, then push it on its own.`), refused.stderr);
+  assert.notEqual(git(cwd, 'push', '-q', 'origin', BRANCH, FAILING).status, 0, 'one of two is enough');
+  assert.notEqual(git(cwd, 'push', '-q', 'origin', `${failing}:refs/tags/v9`).status, 0, 'a tag that carries new commits too');
+  assert.equal(git(remote, 'for-each-ref').stdout, '', 'nothing reached the remote');
+
+  // What is checked out still goes, by any name, and so does an annotated tag on it, a
+  // deletion, and later a tag on a commit the remote has.
+  git(cwd, '-c', 'tag.gpgsign=false', 'tag', '-a', 'v1', '-m', 'one');
+  const pushed = git(cwd, 'push', '-q', 'origin', BRANCH, 'v1');
+  assert.equal(pushed.status, 0, pushed.stderr);
+  writeFileSync(join(cwd, 'next.ts'), 'export const n = 1;\n');
+  commitAll(cwd, 'feat: add next');
+  const tag = git(cwd, 'push', '-q', 'origin', `${published}:refs/tags/v0`);
+  assert.equal(tag.status, 0, tag.stderr);
+  const deleted = git(cwd, 'push', '-q', 'origin', ':refs/tags/v0');
+  assert.equal(deleted.status, 0, deleted.stderr);
+});

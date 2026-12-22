@@ -514,7 +514,7 @@ The full CLI (`hiro-harness --help`, `hiro-harness <command> --help`):
 | `hiro-harness check-pr` | CI's check of a pull request (`PR_TITLE`, `PR_BODY`, `PR_HEAD_SHA`, `PR_HEAD_REF`, `PR_BASE_REF`) |
 | `hiro-harness report [--days 30] [--json]` | What the hooks refused in this checkout (repeats first), the reverts and fix-ups in git, the files fixed more than once, and the rules nothing but a reviewer enforces |
 | `hiro-harness blast-radius [--base REF] [--json]` | The exports, routes and environment variables a branch removed or changed, who still names them here and in the `related` repositories, and the stored-data and config files it touched |
-| `hiro-harness audit [--lockfile F] [--severity high]` | No dependency with a known HIGH or CRITICAL advisory, from `osv-scanner` (installed separately; it needs the network). A verify step, usually `"tier": "full"`. An advisory a person decided to live with goes in `osv-scanner.toml` with its reason and an `ignoreUntil` date |
+| `hiro-harness audit [--lockfile F] [--severity high]` | No dependency with a known HIGH or CRITICAL advisory, or one with no severity (malware has none), from `osv-scanner` (installed separately; it needs the network). A verify step, usually `"tier": "full"`. An advisory a person decided to live with goes in `osv-scanner.toml` with its reason and an `ignoreUntil` date |
 | `hiro-harness bundle --dir D [--max-chunk KB] [--max-total KB]` | The JavaScript under `D` stays under its gzipped ceilings, per file and in total. A verify step after the build step |
 | `hiro-harness setup` | Switch the git hooks on. Older `prepare` scripts call it |
 | `hiro-harness hook <name>` | A Claude Code hook: `session-start`, `user-prompt`, `stop`, `subagent-stop`, `bash-guard`, `edit-guard` |
@@ -586,7 +586,9 @@ The tiers differ in the steps:
 
 A green run records the exact tree it passed, per tier and with the base it compared with,
 and only when the run itself changed nothing. `verify --reuse` (what the git hooks pass)
-stops at once when that exact tree already passed that tier against the same base; it is
+skips the steps, the ratchet and the slower checks when that exact tree already passed that
+tier against the same base. The checks that the branch's commits, name or docs can change on
+the same tree (the feature map, the changelog, the spec update) still run. It is
 never honoured in CI, with `--check` or with `--allow-drop`, and a manual `verify` without it
 always runs. The Stop hook and `pr` read that record, so "verify passed" always means
 "passed this exact code"; an edit to docs alone keeps the pass.
@@ -661,7 +663,7 @@ running; the staged tier (inside a commit) never waits on it.
 | `verify.fullRunTriggers` | Globs whose change makes `--changed` a full run. Default: lockfiles, `package.json`, `tsconfig*.json`, `*.config.*`, `.env*`, `harness.config.json`, `.nvmrc` |
 | `verify.docsOnly` | Globs that never need a step: `*.md`, `*.mdx`, `docs/**` |
 | `verify.preCommit` | What the pre-commit hook runs. `true` (default): `verify --staged`. `"changed"`: the changed tier whenever the commit carries the whole working tree (reusing a pass on that exact tree, so a commit after a green Stop hook costs seconds), and the staged tier, with a note, when it carries only part. `false`: nothing |
-| `verify.prePush` | `true`: the pre-push hook runs the changed tier on what is pushed, reusing a pass on that tree; a push with uncommitted work is refused, because the run could not vouch for the commit |
+| `verify.prePush` | `true`: the pre-push hook runs the changed tier on what is pushed, reusing a pass on that tree; a push with uncommitted work, or of a commit that is not checked out, is refused, because the run could not vouch for it (a tag on a commit the remote has is fine) |
 | `checks.comments` | `false` turns the comments rule off |
 | `checks.markers` | `"added"` (default): `TODO`, `FIXME`, `XXX` and `HACK` are judged on added lines, by the comments rule. `"all"`: in every source file. Unfinished work lives in the issue tracker |
 | `checks.maxLines` | Off by default. A number, or `{ "limit": 400, "ignore": [globs] }`: no source file over that many lines of code (blank and comment-only lines don't count) |
@@ -796,7 +798,7 @@ Every refusal names what to do. The common ones:
 | `migrations: FAILED` | A merged migration was edited, or a new one sorts before it | Put the change in a new migration; regenerate it after updating from the base |
 | `ratchet figures: FAILED` | A suppression, a cast, a long function, a copied block, or lower coverage | Undo it (the message lists where). Only a person records a drop, with `--allow-drop "<reason>"` |
 | `baseline: FAILED` | CI: this branch loosened `harness.baseline.json` | A person approves it on the pull request (the `harness-baseline-approved` label), or restore what fell |
-| `audit: FAILED` | A dependency has a HIGH or CRITICAL advisory | Upgrade it; `pnpm why <package>` (or `uv tree`, `composer why`, `dart pub deps`) names who pulls it in |
+| `audit: FAILED` | A dependency has a HIGH or CRITICAL advisory, or one with no severity | Upgrade it; `pnpm why <package>` (or `uv tree`, `composer why`, `dart pub deps`) names who pulls it in |
 | `bundle: FAILED` | The built JavaScript grew past a ceiling | Load the heavy import lazily, or import less of it |
 | `the step ran no tests, so it proved nothing` | A step with `"expect": "tests"` found no tests | Check the step's command and the runner's include pattern |
 | `another verify is running in this checkout (pid N)` | Two verifies at once would share one coverage report | Wait for it, then run verify again |

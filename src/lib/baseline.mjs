@@ -19,7 +19,9 @@ export function baselineLoosened(before, after) {
   }
 
   // Before adoption the base has no list, and the first one is what verify measured.
+  // Removed later, it would count as adoption again and exempt every file over the limit.
   if (before.maxLinesExempt) {
+    if (after.maxLinesExempt === undefined) problems.push('maxLinesExempt removed: without it every file over the line limit passes as first adoption');
     for (const [file, lines] of Object.entries(after.maxLinesExempt ?? {})) {
       const was = before.maxLinesExempt[file];
       if (was === undefined) problems.push(`${file} newly exempt from the line limit (${lines} lines)`);
