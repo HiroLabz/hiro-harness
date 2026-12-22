@@ -13,7 +13,7 @@
 //   <git-dir>/harness/last-failure        the failure block of the last step that failed
 //   <git-dir>/harness/verify.lock/pid     the verify running in this worktree, if any
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function git(root, args, options = {}) {
@@ -181,4 +181,15 @@ export function coveringPass(root, stamp, docsOnly, matches, modes = ['full', 'c
     return { mode, summary };
   }
   return null;
+}
+
+// Are these the same folder? On Windows a shell can start in `c:\repo` while git answers
+// `C:/repo`, and the JavaScript realpathSync keeps the case it is given. The native one
+// returns the name on disk; the comparison also ignores case where the file system does.
+export function sameFolder(a, b, { real = realpathSync.native, platform = process.platform } = {}) {
+  const canonical = (path) => {
+    const found = real(path).replaceAll('\\', '/').replace(/(?<=.)\/+$/, '');
+    return platform === 'win32' ? found.toLowerCase() : found;
+  };
+  return canonical(a) === canonical(b);
 }

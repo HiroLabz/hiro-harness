@@ -22,11 +22,14 @@
 //     .claude/skills/verify-app/features/README.md,
 //     the verify, verify:changed, verify:staged, verify:fast, pr and prepare scripts
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BASELINE_FILE, CONFIG_FILE, DEFAULTS, HOOKS_PATH, LEGACY_HOOKS_PATH, loadConfig, script } from './lib/config.mjs';
 import { routeCoverage } from './lib/e2e-coverage.mjs';
+import { VERIFY_WORKFLOW, ciBranches, missingBranches, movingNodeVersion, nodeVersionSetting, repeatedWork, titleTypes, withBranches } from './lib/ci.mjs';
+import { hooksPathArgs } from './lib/hooks-path.mjs';
+import { sameFolder } from './lib/git.mjs';
 import { allDependencies, detectBase, detectStack, hasOtherLanguage, notAProject, openapiCommand, pythonProjects, pythonSteps, webAppDirs, workspacePackageDirs } from './lib/detect.mjs';
 import { ciSetup, dartProjects, dartSteps, phpProjects, phpSteps } from './lib/projects.mjs';
 import { GIT_HOOKS, PACKAGE_MANAGERS, detectPackageManager } from './lib/preflight.mjs';
@@ -158,7 +161,7 @@ const isRepo = top.ok;
 if (!isRepo) {
   if (!dryRun && !git(['init', '-b', 'main']).ok) die('could not run `git init` in the project directory.');
   log('create', 'a git repository on branch main (`git init -b main`)');
-} else if (realpathSync(top.out) !== realpathSync(target)) {
+} else if (!sameFolder(top.out, target)) {
   die(`run init at the repository root: ${top.out}`);
 }
 
@@ -205,6 +208,9 @@ const base = option('--base') ?? detectBase(target);
 // For a web app the e2e suite is held to the app: screenshots and axe in every spec, every
 // page route and API path visited, and app changes that come with spec changes. The app
 // paths are the web packages' source and the Python services' code.
+// Not all of src/: a pure function has nothing a browser can see, and a rule that asks for a
+// browser test anyway gets one that cannot fail.
+const SCREENS = ['app/**', 'pages/**', 'components/**', 'src/app/**', 'src/pages/**', 'src/components/**', 'src/**/*.{tsx,jsx,vue,svelte}'];
 function e2eConfig() {
   const web = BROWSER_PRESETS.includes(preset);
   if (!web) return { ...DEFAULTS.e2e, ...mobileE2e() };
@@ -212,7 +218,7 @@ function e2eConfig() {
   const webDirs = webAppDirs(target);
   const services = python.filter((project) => project.uv || pythonSteps(project).length > 0);
   const appPaths = [
-    ...(webDirs.length > 0 ? webDirs : ['.']).flatMap((dir) => [`${at(dir)}src/**`, `${at(dir)}app/**`, `${at(dir)}components/**`]),
+    ...(webDirs.length > 0 ? webDirs : ['.']).flatMap((dir) => SCREENS.map((glob) => `${at(dir)}${glob}`)),
     ...services.map((project) => `${at(project.dir)}**/*.py`),
   ];
   const apiCommand = services.filter((project) => project.uv).map((project) => openapiCommand(target, project)).find(Boolean) ?? null;
@@ -244,21 +250,24 @@ function mobileE2e() {
       notes.push('This React Native app has no end-to-end flows. Add Maestro (.maestro/) or Detox (e2e/), then set e2e.requireSpecUpdate and e2e.appPaths in harness.config.json, so app changes come with a flow.');
       return {};
     }
-    return { specPattern: '(^|/)\\.maestro/.*\\.ya?ml$|(^|/)e2e/.*\\.(spec|test|e2e)\\.[cm]?[jt]sx?$', requireSpecUpdate: true, appPaths: ['src/**', 'app/**', 'components/**', 'App.{js,jsx,ts,tsx}'] };
+    return { specPattern: '(^|/)\\.maestro/.*\\.ya?ml$|(^|/)e2e/.*\\.(spec|test|e2e)\\.[cm]?[jt]sx?$', requireSpecUpdate: true, appPaths: ['app/**', 'components/**', 'src/{app,screens,components,navigation}/**', 'src/**/*.{tsx,jsx}', 'App.{js,jsx,ts,tsx}'] };
   }
   return {};
 }
 
+// A title check the project already has decides the types: a title has to pass both.
+const prTitles = titleTypes(target);
 const freshConfig = {
   preset,
   packageManager: pm,
   issuePattern: DEFAULTS.issuePattern,
+  issueRequired: DEFAULTS.issueRequired,
   branches: {
     ...DEFAULTS.branches,
     base,
     protected: [...new Set([...DEFAULTS.branches.protected, base])],
   },
-  commit: DEFAULTS.commit,
+  commit: prTitles ? { ...DEFAULTS.commit, types: prTitles.types } : DEFAULTS.commit,
   hooks: hooksOption && hooksOption !== 'auto' ? hooksOption : detectedHooks,
   e2e: e2eConfig(),
   review: { independentVerdict: true },
@@ -283,6 +292,7 @@ createOnce(CONFIG_FILE, `${JSON.stringify(freshConfig, null, 2)}\n`);
 // memory, because a dry run wrote nothing to read back).
 const config = hadConfig ? loadConfig(target) : { ...structuredClone(DEFAULTS), ...freshConfig };
 if (config.error) die(config.error);
+if (!hadConfig && prTitles) notes.push(`commit.types in ${CONFIG_FILE} is the list ${prTitles.file} already accepts for pull request titles: ${prTitles.types.join(', ')}.`);
 // A --hooks flag on a later run changes the mode, and is recorded.
 if (hadConfig && hooksOption && hooksOption !== 'auto' && config.hooks !== hooksOption) {
   config.hooks = hooksOption;
@@ -300,7 +310,8 @@ const values = {
   TYPES_PATTERN: config.branches.types.map((type) => `${type}/*`).join(', '),
   TYPE_EXAMPLE: config.branches.types[0],
   PROTECTED: config.branches.protected.join(', '),
-  PROTECTED_LIST: config.branches.protected.join(', '),
+  PROTECTED_LIST: ciBranches(config).join(', '),
+  ISSUE_CHECK: config.issueRequired === false ? 'Name its id in the branch and the commits when it has one' : 'Branch names and commits need its id',
   COMMIT_TYPES: config.commit.types.map((type) => `\`${type}\``).join(', '),
   MAX_HEADER: String(config.commit.maxHeaderLength),
   VERIFY: script(config, 'verify'),
@@ -444,10 +455,28 @@ for (const [event, groups] of Object.entries(OURS)) {
     .filter((group) => group.hooks.length > 0);
   settings.hooks[event] = [...others, ...groups];
 }
+// A headless session (`claude -p`) has nobody to ask, so the verifier's commands are allowed
+// by name. Reading history, one throwaway folder and this package's own checks: nothing here
+// commits, pushes or opens a pull request.
+const CLI = 'node node_modules/hiro-harness/bin/hiro-harness.mjs';
+const WORK = '/tmp/hiro-harness/*';
+const IN_FOLDER = { pnpm: 'pnpm --dir', npm: 'npm --prefix', yarn: 'yarn --cwd', bun: 'bun --cwd' }[pm];
+const VERIFIER_ALLOW = [
+  ...['git status', 'git rev-parse', 'git merge-base', 'git log', 'git diff', 'git show', `${CLI} verify`, `${CLI} verdict`, `${CLI} doctor`, `${CLI} blast-radius`].map((command) => `Bash(${command}:*)`),
+  ...['add --detach', 'remove'].map((action) => `Bash(git worktree ${action} ${WORK})`),
+  // Installing the base's packages, exactly as CI does; anything else is the project's to allow.
+  `Bash(${IN_FOLDER} ${WORK} ${PACKAGE_MANAGERS[pm].ci.replace(/^\S+ /, '')})`,
+  ...['/tmp', '/private/tmp'].flatMap((dir) => [`Read(/${dir}/hiro-harness/**)`, `Edit(/${dir}/hiro-harness/**)`]),
+];
+if (config.review?.independentVerdict) {
+  const decided = [...(settings.permissions?.allow ?? []), ...(settings.permissions?.ask ?? []), ...(settings.permissions?.deny ?? [])];
+  const missing = VERIFIER_ALLOW.filter((rule) => !decided.includes(rule));
+  if (missing.length > 0) settings.permissions = { ...settings.permissions, allow: [...(settings.permissions?.allow ?? []), ...missing] };
+}
 // Claude Code starts an agent's worktree from the default branch, without this task's commits.
 if (settings.worktree?.baseRef === undefined) settings.worktree = { ...settings.worktree, baseRef: 'head' };
 write(SETTINGS, `${JSON.stringify(settings, null, 2)}\n`);
-log(hadSettings ? 'update' : 'create', `${SETTINGS} (the harness hooks, and agent worktrees that start from your HEAD; other settings and hooks are untouched)`);
+log(hadSettings ? 'update' : 'create', `${SETTINGS} (the harness hooks, what the independent verifier may run, and agent worktrees that start from your HEAD; other settings and hooks are untouched)`);
 
 // --- the pull request template, CI and the area-docs starter ---------------------------------
 if (has(PR_TEMPLATE)) {
@@ -466,7 +495,7 @@ if (has(PR_TEMPLATE)) {
 }
 createOnce(PR_TEMPLATE, fill(template('pull_request_template.md'), values));
 
-const nodeVersion = has('.nvmrc') ? 'node-version-file: .nvmrc' : 'node-version: lts/*';
+const nodeVersion = nodeVersionSetting(target, pkg);
 const setupNode = (cache) => `      - uses: actions/setup-node@v4\n        with:\n          ${nodeVersion}${cache ? `\n          cache: ${cache}` : ''}`;
 const setup = {
   pnpm: `      - uses: pnpm/action-setup@v4\n${setupNode('pnpm')}`,
@@ -487,7 +516,23 @@ const artifacts = browser
 const uv = python.some((project) => project.uv) ? '\n      - uses: astral-sh/setup-uv@v6' : '';
 const others = python.filter((project) => !project.uv && pythonSteps(project).length > 0);
 const languages = [others.length > 0 && ciSetup.pip(others), dart.length > 0 && ciSetup.dart(dart), php.length > 0 && ciSetup.php(php)].filter(Boolean).map((part) => `\n${part}`).join('');
-createOnce('.github/workflows/verify.yml', fill(template('verify.workflow.yml'), { ...values, SETUP: `${setup}${uv}${languages}\n      - run: ${PACKAGE_MANAGERS[pm].ci}${browsers}`, ARTIFACTS: artifacts }));
+const hadWorkflow = has(VERIFY_WORKFLOW);
+createOnce(VERIFY_WORKFLOW, fill(template('verify.workflow.yml'), { ...values, SETUP: `${setup}${uv}${languages}\n      - run: ${PACKAGE_MANAGERS[pm].ci}${browsers}`, ARTIFACTS: artifacts }));
+if (hadWorkflow) {
+  // The project's file, so only what would leave a branch unchecked is changed.
+  const text = read(VERIFY_WORKFLOW);
+  const missing = missingBranches(text, ciBranches(config));
+  if (missing.length > 0) {
+    write(VERIFY_WORKFLOW, withBranches(text, ciBranches(config)));
+    log('update', `${VERIFY_WORKFLOW} (runs for ${missing.join(', ')} too, from branches in ${CONFIG_FILE})`);
+  }
+  const moving = movingNodeVersion(text);
+  if (moving) notes.push(`${VERIFY_WORKFLOW} runs on "${moving}", which changes when a new Node comes out. Pin it: \`${nodeVersion}\`.`);
+} else {
+  for (const { file, scripts } of repeatedWork(target, config.verify.steps.map((step) => /^(?:pnpm|npm|yarn|bun) run ([\w:.-]+)/.exec(step.run)?.[1]).filter(Boolean))) {
+    notes.push(`${file} already runs ${scripts.join(', ')} on pull requests, and ${VERIFY_WORKFLOW} runs them again. Drop them there, or move the "verify" and "gate" jobs into that file and delete ${VERIFY_WORKFLOW}. Keep the job named gate.`);
+  }
+}
 createOnce('docs/agents/README.md', template('agents-README.md'));
 
 // --- package.json ----------------------------------------------------------------------------
@@ -558,7 +603,7 @@ if (config.hooks !== 'none') {
 }
 if (config.hooks === 'githooks') {
   if (!currentHooksPath || currentHooksPath === LEGACY_HOOKS_PATH) {
-    if (!dryRun) git(['config', 'core.hooksPath', HOOKS_PATH]);
+    if (!dryRun) git(hooksPathArgs(target));
     log('set', `git config core.hooksPath ${HOOKS_PATH}`);
   } else if (currentHooksPath !== HOOKS_PATH) {
     notes.push(`This repository already uses git hooks from "${currentHooksPath}", so the harness's are not switched on. Run \`hiro-harness init --hooks integrate\` to call them from there.`);

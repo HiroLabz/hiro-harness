@@ -96,9 +96,11 @@ if (hook === 'commit-msg') {
 
   const message = cleanMessage(raw);
   const exempt = isExemptHeader(message.split('\n')[0]) || !hasCommits(root);
+  const wanted = config.issueRequired !== false;
   if (!exempt && !findIssueId(message, config)) {
     const branch = currentBranch(root);
     const id = issueIdFromBranch(branch, config) ?? (isAgentBranch(branch) ? issueIdFromBranch(sessionBranch(), config) : null);
+    if (!id && !wanted) process.exit(0);
     if (!id && isAgentBranch(branch)) refuse(['The commit names no ClickUp task. End the message with a line naming it: "Refs: <ISSUE-ID>".']);
     if (!id) refuse([`The commit names no ClickUp task, and the branch has no issue id to take it from. ${startBranchHint()}`]);
     git(root, ['interpret-trailers', '--in-place', '--trailer', `Refs: ${id}`, file]);

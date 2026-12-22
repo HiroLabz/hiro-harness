@@ -11,9 +11,9 @@ instead: run that. Never work around a refusal.
 
 | Step | What you do | What checks it |
 |---|---|---|
-| 1. Pick up | Work only from a ClickUp task. No issue, no code: ask for one. | Branch names and commits need its id |
+| 1. Pick up | Work only from a ClickUp task. No issue, no code: ask for one. | {{ISSUE_CHECK}} |
 | 2. Check the spec | The issue needs an outcome, acceptance criteria you can check, and what's out of scope. If any is missing or vague, stop and ask for the issue to be fixed. Don't guess. | You |
-| 3. Plan | In plan mode, on the issue's own branch and worktree. Say which files change, the test you'll write first, and how you'll show each criterion in the running app. Wait for the plan to be read. | The person reading it |
+| 3. Plan | In plan mode, on the issue's own branch and worktree. Say which files change, the test you'll write first, and how you'll show each criterion in the running app. Wait for the plan to be read. A run nobody can answer (`claude -p`, CI, an orchestrator) counts the prompt that started it as the approval: write the plan down first, repeat it under "Decisions and tradeoffs" in the pull request, and carry on. | The person reading it |
 | 4. Implement | A failing test first, then the code that passes it. Stay inside the issue's scope. | Types, lint, the guards |
 | 5. Verify | `{{VERIFY_CHANGED}}` exits 0, and you have shown each acceptance criterion working in the running app.{{BROWSER_STEP}} | The Stop hook runs it whenever you try to finish; CI runs the full gate |
 | 6. PR and close | AI review and the blast radius (`{{EXEC}} hiro-harness blast-radius`: what this could break outside its diff, and the one fact it is safe because of), then a verdict from an agent that did not write the change, then `{{PR}}`. Then link the PR on the ClickUp task, move the task, add a one-line summary. | The `pr` script, then CI |

@@ -9,7 +9,7 @@
 //   userVisibleCommits the feat and fix commits since a commit, by their first line
 //   stagedFiles  what the next commit carries
 //   addedLines   the line numbers each file gained, from `git diff -U0`
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './git.mjs';
 
@@ -67,7 +67,8 @@ export function addedLines(root, { since = null, staged = false } = {}) {
   if (!staged && !since) {
     for (const file of changedFiles(root, null)) {
       const path = join(root, file);
-      if (!existsSync(path)) continue;
+      // Git lists an untracked link to a folder (a shared node_modules) as one file.
+      if (!existsSync(path) || !statSync(path).isFile()) continue;
       const count = readFileSync(path, 'utf8').split('\n').length;
       added.set(file, new Set(Array.from({ length: count }, (_, index) => index + 1)));
     }
@@ -104,7 +105,8 @@ export function addedLines(root, { since = null, staged = false } = {}) {
   if (!staged) {
     for (const file of untracked(root)) {
       const path = join(root, file);
-      if (!existsSync(path)) continue;
+      // Git lists an untracked link to a folder (a shared node_modules) as one file.
+      if (!existsSync(path) || !statSync(path).isFile()) continue;
       const count = readFileSync(path, 'utf8').split('\n').length;
       added.set(file, new Set(Array.from({ length: count }, (_, index) => index + 1)));
     }

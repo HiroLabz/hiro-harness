@@ -4,9 +4,12 @@
 
 const EXAMPLE_ISSUE = 'CU-86abc123';
 
+// `bugfix/` is accepted wherever `fix/` is: ticket runners and Git Flow tools cut that name.
+// With issueRequired false the id may be left out; one that is there still counts.
 export function branchRegex(config) {
-  const types = config.branches.types.join('|');
-  return new RegExp(`^(?:${types})/(${config.issuePattern})-[a-z0-9]+(?:-[a-z0-9]+)*$`);
+  const types = [...config.branches.types, ...(config.branches.types.includes('fix') ? ['bugfix'] : [])].join('|');
+  const issue = `(${config.issuePattern})-`;
+  return new RegExp(`^(?:${types})/${config.issueRequired === false ? `(?:${issue})?` : issue}[a-z0-9]+(?:-[a-z0-9]+)*$`);
 }
 
 // The branch Claude Code makes for a worktree of its own (`worktree-agent-a1b2`, or
@@ -22,6 +25,12 @@ export function isProtected(name, config) {
 export function branchProblem(name, config) {
   if (branchRegex(config).test(name)) return null;
   const types = config.branches.types.map((type) => `${type}/`).join(' or ');
+  if (config.issueRequired === false) {
+    return (
+      `Branch "${name}" does not follow the pattern <type>/<short-slug>: ${types}, the task id if there is one, ` +
+      `then lowercase words joined by hyphens. Example: ${config.branches.types[0]}/add-login-form.`
+    );
+  }
   return (
     `Branch "${name}" does not follow the pattern <type>/<ISSUE-ID>-<short-slug>: ` +
     `${types}, the ClickUp task id, then lowercase words joined by hyphens. ` +
@@ -31,7 +40,7 @@ export function branchProblem(name, config) {
 
 export function issueIdFromBranch(name, config) {
   const match = branchRegex(config).exec(name);
-  return match ? match[1] : null;
+  return match?.[1] ?? null;
 }
 
 export function findIssueId(text, config) {
@@ -63,7 +72,8 @@ export function headerProblems(header, config) {
     problems.push(`The first line is ${header.length} characters; the limit is ${maxHeaderLength}.`);
   }
   if (summary.endsWith('.')) problems.push('The summary must not end with a full stop.');
-  if (/^[A-Z][a-z]/.test(summary)) {
+  // A name from the code (`FormatCallType`, GitHub) keeps its capitals; a sentence does not.
+  if (/^[A-Z][a-z]+(?![A-Za-z0-9_]*[A-Z_0-9(.])/.test(summary)) {
     problems.push('The summary starts in lower case and reads as an instruction: "add", not "Add" or "Added".');
   }
   return problems;

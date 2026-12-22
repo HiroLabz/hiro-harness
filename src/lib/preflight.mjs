@@ -3,6 +3,7 @@
 // them as JSON. Each check says what is wrong and the command or edit that fixes it, and
 // all of them run: a person sees every problem at once, not one per attempt.
 import { allDependencies, pythonProjects, workspacePackageDirs } from './detect.mjs';
+import { VERIFY_WORKFLOW, ciBranches, lowestMajor, missingBranches, movingNodeVersion } from './ci.mjs';
 import { dartProjects, phpProjects } from './projects.mjs';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
@@ -103,7 +104,10 @@ function hooksPathCheck(root, configured) {
   };
 }
 
-export function checks(root) {
+// Windows runs package.json scripts in cmd.exe, which knows neither `./tool` nor `NAME=x cmd`.
+export const needsPosixShell = (command) => /(?:^|&&|\|\||;)\s*(?:\.\/|[A-Za-z_]\w*=\S*\s+\S|sh\s|export\s)/.test(command ?? '');
+
+export function checks(root, { platform = process.platform } = {}) {
   const results = [];
   const add = (id, level, ok, message, fix) => results.push({ id, level, ok, message, ...(fix && !ok && { fix }) });
 
@@ -142,6 +146,12 @@ export function checks(root) {
     .filter((name) => name && !scripts[name]);
   add('scripts', 'error', missing.length === 0, missing.length === 0 ? 'every verify step has its package.json script' : `verify runs scripts package.json does not have: ${missing.map((name) => `"${name}"`).join(', ')}`, `add the scripts to package.json, or change the steps in ${CONFIG_FILE}`);
 
+  if (platform === 'win32') {
+    const posix = Object.keys(scripts).filter((name) => (config.verify.steps ?? []).some((step) => (step.run ?? '').includes(`run ${name}`)) && needsPosixShell(scripts[name]));
+    const shell = process.env.npm_config_script_shell || run(root, 'npm.cmd', ['config', 'get', 'script-shell']).out.replace(/^null$/, '');
+    add('script-shell', 'warn', posix.length === 0 || Boolean(shell), posix.length === 0 || shell ? 'the verify scripts run in this shell' : `these scripts need a POSIX shell, and Windows runs them in cmd.exe: ${posix.join(', ')}`, 'set npm_config_script_shell to Git Bash, for example C:\\Program Files\\Git\\bin\\bash.exe');
+  }
+
   if ((config.verify.steps ?? []).some((step) => /^uv\s/.test(step.run ?? ''))) {
     const uv = run(root, 'uv', ['--version']).ok;
     add('uv', 'error', uv, uv ? 'uv is installed, for the Python steps' : 'verify has Python steps that run uv, and uv is not on the PATH', 'install uv: https://docs.astral.sh/uv/getting-started/installation/');
@@ -170,7 +180,7 @@ export function checks(root) {
 
   if (config.e2e.requireAxe) {
     const axe = Boolean(allDependencies(root)['@axe-core/playwright']);
-    add('axe', 'error', axe, axe ? '@axe-core/playwright is installed, for the axe check in every spec' : 'verify requires an axe check in every spec with a screenshot, and @axe-core/playwright is not installed', 'add @axe-core/playwright as a dev dependency of the package that holds the e2e specs');
+    add('axe', 'error', axe, axe ? '@axe-core/playwright is installed, for the axe check in every spec' : 'verify requires an axe check in every spec with a screenshot, and @axe-core/playwright is not installed', axeFix(root));
   }
 
   // The standards ask for strict settings; these say when a project has drifted from them.
@@ -219,7 +229,22 @@ export function checks(root) {
     const declared = Boolean(readJson(join(root, 'package.json'))?.packageManager);
     add('package-manager-field', 'warn', declared, declared ? 'package.json declares packageManager' : 'CI installs pnpm from package.json\'s "packageManager" field, which is missing', 'add "packageManager": "pnpm@<version>" to package.json');
   }
-  const workflow = existsSync(join(root, '.github/workflows/verify.yml'));
+  const workflow = existsSync(join(root, VERIFY_WORKFLOW));
   add('workflow', 'warn', workflow, workflow ? '.github/workflows/verify.yml exists' : 'no CI workflow: nothing is the authority', 'hiro-harness init');
+  if (workflow) {
+    const text = readFileSync(join(root, VERIFY_WORKFLOW), 'utf8');
+    const missing = missingBranches(text, ciBranches(config));
+    add('workflow-branches', 'warn', missing.length === 0, missing.length === 0 ? 'CI runs for every protected branch' : `${VERIFY_WORKFLOW} does not run for ${missing.join(', ')}, so nothing checks those branches`, 'hiro-harness init (it adds them)');
+    const moving = movingNodeVersion(text);
+    add('workflow-node', 'warn', !moving, moving ? `${VERIFY_WORKFLOW} runs on "${moving}", which changes when a new Node comes out` : 'CI pins its Node version', "pin it: node-version: '24', or node-version-file: .nvmrc");
+  }
   return results;
+}
+
+// @axe-core/playwright 4.14 needs Node 22.12, which a project that promises an older Node
+// cannot install with engine-strict on.
+function axeFix(root) {
+  const oldest = lowestMajor(readJson(join(root, 'package.json'))?.engines?.node);
+  const pin = oldest !== null && oldest < 22 ? ` (package.json allows Node ${oldest}, and 4.14 needs 22.12 or later: add @axe-core/playwright@~4.13.0)` : '';
+  return `add @axe-core/playwright as a dev dependency of the package that holds the e2e specs${pin}`;
 }

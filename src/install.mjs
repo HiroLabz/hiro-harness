@@ -21,6 +21,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULTS } from './lib/config.mjs';
+import { sameFolder } from './lib/git.mjs';
 import { detect, hasOtherLanguage, notAProject } from './lib/detect.mjs';
 import { PACKAGE_MANAGERS } from './lib/preflight.mjs';
 import { ask, choose, closePrompts } from './lib/prompt.mjs';
@@ -77,7 +78,7 @@ if (found.yarnPnp) {
   die('this project uses Yarn Plug\'n\'Play, which has no node_modules, and every harness hook runs from there. Add "nodeLinker: node-modules" to .yarnrc.yml, run yarn install, then install again.');
 }
 const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: target, encoding: 'utf8' });
-if (top.status === 0 && realpathSync(top.stdout.trim()) !== realpathSync(target)) {
+if (top.status === 0 && !sameFolder(top.stdout.trim(), target)) {
   die(`run install at the repository root: ${top.stdout.trim()}. In a monorepo the harness is a dependency of the root.`);
 }
 
