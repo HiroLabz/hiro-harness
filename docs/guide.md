@@ -148,7 +148,7 @@ a check. Prefer to do this yourself? Take the `auto` option and follow the list 
 ### By hand
 
 ```bash
-pnpm add -D github:HiroLabz/hiro-harness#v0.6.0      # add -w in a pnpm workspace
+pnpm add -D github:HiroLabz/hiro-harness#v0.7.0      # add -w in a pnpm workspace
 pnpm exec hiro-harness init
 pnpm exec hiro-harness doctor
 ```
@@ -483,8 +483,10 @@ Read the latest result with `hiro-harness verdict show`.
 older, add `"review": { "independentVerdict": true }` to it. Branches that change only docs need no
 verdict.
 
-**How long it lasts.** A verdict belongs to one exact version of the code. Docs may change after it.
-Any other change needs a new verdict, followed by `pr --update <number>`.
+**How long it lasts.** A verdict holds until the code it examined changes. These keep it: docs, the
+files in `review.keepVerdict` (tests and check settings), and files that only a merge from the base
+branch changed. Any other change needs a new verdict, followed by `pr --update <number>`. That check
+covers what changed since the last verdict, not the whole branch again.
 
 **Who can record one.** The bash guard accepts `verdict record` from that subagent alone. The same
 guard stops the subagent from committing, pushing, merging, rebasing or resetting.
@@ -512,8 +514,10 @@ could write the record directly, and CI cannot see who the author was. So read t
 | `verify --fast` | All steps except the full-tier ones, over the whole project | No |
 | `verify` | All steps | Yes |
 
-Two rules adjust the changed tier. If you touch a file in `fullRunTriggers`, such as a lockfile or a
-tsconfig, it becomes a full run. If you touch only `docsOnly` files, no step runs. A step that has
+The changed tier covers what the branch changed and never grows into a full run: the whole suite
+runs in CI, on every pull request. If you touch only `docsOnly` files, no step runs, and a step whose
+matching files were all deleted is left to CI. A project that wants the old behaviour names files in
+`fullRunTriggers`: a change to one of them makes `--changed` a full run. A step that has
 no `changed` command uses its normal `run` command.
 
 ### The checks, in the order they run
@@ -779,8 +783,6 @@ How the shared checks read Python:
 - Silencing comments are `# noqa`, `# type: ignore`, `# pragma: no cover`, `# pyright: ignore`,
   `# ty: ignore` and `# mypy: ignore`. `# TODO` and the other markers count as well.
 - A person allows one with `# harness-allow: <reason>`, on that line or directly above.
-- Changes to `pyproject.toml`, `uv.lock`, `poetry.lock`, `requirements*.txt`, `.python-version` or
-  `conftest.py` lead to a full run.
 - Coverage of new lines is not available, because it needs an istanbul report. Use pytest-cov's
   floor.
 
@@ -889,6 +891,7 @@ database.
 | `stopHook.mode` | `changed` | What runs when the agent wants to finish: `changed`, `fast`, `full`, or `off` to leave it to git hooks and CI |
 | `stopHook.maxAttempts` | 2 | Consecutive failures that keep the agent working. After these it may stop, with a FAILED message |
 | `review.independentVerdict` | `false`, but `init` writes `true` in new configs | Require a verdict, see [Independent verification](#independent-verification) |
+| `review.keepVerdict` | test files, `harness.config.json`, `harness.baseline.json` | Globs for files that can change after a verdict without a new one |
 | `pr.requireTestSteps` | `false` | `feat` and `fix` pull requests need a `## Test steps` section with numbered steps (`1. …`). The refusal names the feature recipes the branch changed |
 | `related` | `[]` | Other repositories that consume this one's output, as `[{ "name": "web", "path": "../web" }]`. `blast-radius` looks for callers there |
 
@@ -897,7 +900,7 @@ database.
 | Key | Default | Effect |
 |---|---|---|
 | `verify.steps` | from the preset | List of steps. Required: `name`, `run`. Optional: `tier: "full"` (older files write `"fast": false`), `paths` (globs that select the step in the changed and staged tiers), `changed` and `staged` (cheaper commands, with `{files}`), `expect: "tests"` |
-| `verify.fullRunTriggers` | manifests, lockfiles and tool configs | Globs that turn `--changed` into a full run: `package.json`, the lockfile of each supported manager, `tsconfig*.json`, `*.config.*` for JavaScript and TypeScript, `.env*`, `harness.config.json`, `.nvmrc`, `.node-version`, and the manifest and tool files of Python, Dart and PHP |
+| `verify.fullRunTriggers` | `[]` | Globs that turn `--changed` into a full run. Empty: the whole suite runs in CI |
 | `verify.docsOnly` | `*.md`, `*.mdx`, `docs/**` | Files that need no step and keep an earlier pass valid |
 | `verify.preCommit` | `true` | `true`: the staged tier. `false`: no verify, though the branch rules stay. `"changed"`: the changed tier, if the commit contains the entire working tree, with reuse, so it is nearly instant after a green Stop hook. A partial commit falls back to the staged tier and says so |
 | `verify.prePush` | `false` | `true`: the changed tier runs on the pushed commit, with reuse. That commit must be checked out with a clean tree, or the push is refused. Tags on commits the remote has already are let through |

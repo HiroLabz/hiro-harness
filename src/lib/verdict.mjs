@@ -1,6 +1,7 @@
 // The independent verdict: an agent that did not write the change compared the base with
 // the head, and recorded PASS, PASS+NOTES or FAIL. It is tied to the exact tree, like a
-// verify pass, and only docs may change after it.
+// verify pass. Docs, tests and check settings may change after it, and so may files that only
+// a merge from the base branch changed (needsVerdict).
 //   <git-dir>/harness/verdict.json   (per worktree, never committed)
 //
 // The bash guard lets only the independent-verifier subagent record one. That holds for a
@@ -9,7 +10,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { script } from './config.mjs';
-import { fingerprint, git, headSha, passCovers, stateDir } from './git.mjs';
+import { changedBetween, fingerprint, git, headSha, stateDir } from './git.mjs';
 import { matchesAny } from './glob.mjs';
 
 export const VERIFIER = 'independent-verifier';
@@ -57,6 +58,18 @@ export function readVerdict(root) {
   }
 }
 
+// Which of the files changed since a verdict need a new one. `was` and `now` are each a commit
+// or tree with the merge base it had. A file the branch had not touched then and does not
+// touch now came in from the base branch, where its own pull request was checked.
+export function needsVerdict(root, config, files, was, now) {
+  const keep = [...config.verify.docsOnly, ...(config.review.keepVerdict ?? [])];
+  const at = (tree, file) => git(root, ['rev-parse', '--verify', '-q', `${tree}:${file}`]).out;
+  const same = ({ tree, base }, file) => Boolean(base) && at(tree, file) === at(base, file);
+  return files.filter((file) => !matchesAny(file, keep) && !(same(was, file) && same(now, file)));
+}
+
+const few = (files) => `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
+
 export function docsOnlyBranch(root, config) {
   const base = mergeBase(root, config);
   if (!base) return false;
@@ -75,19 +88,20 @@ export function sectionProblem(root, config, body, { head, base }) {
   const refresh = 'Get a fresh verdict, then run the `pr` script with `--update <number>`. The workflow needs `edited` in its pull_request types to see the new body.';
   const others = (from) => {
     const diff = git(root, ['diff', '--name-only', '--no-renames', '-z', from, head]);
-    return diff.ok ? diff.out.split('\0').filter((file) => file && !matchesAny(file, config.verify.docsOnly)) : null;
+    return diff.ok ? diff.out.split('\0').filter(Boolean) : null;
   };
-  const few = (files) => `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
   if (!sha) {
     const from = git(root, ['merge-base', head, base]);
-    const changed = from.ok ? others(from.out) : null;
+    const changed = from.ok ? others(from.out)?.filter((file) => !matchesAny(file, config.verify.docsOnly)) : null;
     if (!changed) return `"Only docs" could not be checked against ${base}. Check out the full history (fetch-depth: 0).`;
     return changed.length > 0 ? `The body says this branch changes only docs, and it changes more than docs: ${few(changed)}. ${refresh}` : null;
   }
   const ancestor = (of) => git(root, ['merge-base', '--is-ancestor', sha, of]).ok;
   if (!ancestor(head) || ancestor(base)) return `The independent verdict is on ${sha.slice(0, 9)}, which is not a commit of this pull request. ${refresh}`;
-  const changed = others(sha);
-  if (!changed) return `The verdict's commit ${sha.slice(0, 9)} could not be compared with the head.`;
+  const since = others(sha);
+  if (!since) return `The verdict's commit ${sha.slice(0, 9)} could not be compared with the head.`;
+  const from = (of) => ({ tree: of, base: git(root, ['merge-base', of, base]).out });
+  const changed = needsVerdict(root, config, since, from(sha), from(head));
   return changed.length > 0 ? `The independent verdict is on ${sha.slice(0, 9)}, and the code changed after it: ${few(changed)}. ${refresh}` : null;
 }
 
@@ -97,7 +111,12 @@ export function verdictProblem(root, config) {
   const how = 'Spawn a fresh `independent-verifier` agent (.claude/skills/engineering/SKILL.md, "Independent verification").';
   const verdict = readVerdict(root);
   if (!verdict) return `No independent verdict is recorded. ${how}`;
-  if (!passCovers(root, verdict.fingerprint, fingerprint(root), config.verify.docsOnly, matchesAny)) return `The independent verdict is for another tree (${String(verdict.head).slice(0, 9)}). The code changed after it. ${how}`;
+  const now = fingerprint(root);
+  if (!verdict.fingerprint || !now) return `The independent verdict could not be compared with this tree. ${how}`;
+  const since = verdict.fingerprint === now ? [] : changedBetween(root, verdict.fingerprint, now);
+  const changed = needsVerdict(root, config, since, { tree: verdict.fingerprint, base: verdict.base }, { tree: now, base: mergeBase(root, config) });
+  const onlyThis = `Ask for a check of what changed since ${String(verdict.head).slice(0, 9)}, not of the whole branch again.`;
+  if (changed.length > 0) return `The independent verdict is for another tree (${String(verdict.head).slice(0, 9)}). The code changed after it: ${few(changed)}. ${onlyThis} ${how}`;
   if (verdict.result === 'FAIL') return `The independent verdict is FAIL. Fix what it found, run \`${script(config, 'verify:changed')}\`, then: ${how}`;
   if (!RESULTS.includes(verdict.result)) return `The recorded verdict is not valid. ${how}`;
   return null;

@@ -70,6 +70,6 @@ An author checks what it meant to build. Before the PR, someone else compares th
 1. The tree is committed, pushed and passes verify.
 2. Spawn the `independent-verifier` agent (never a fork: it would carry your reasoning). Give it the ClickUp task's acceptance criteria, the base branch and the head SHA. Do not give it your conclusion or your test results.
 3. It runs base and head side by side and records a verdict with `hiro-harness verdict record`. The hooks refuse that command from any other agent.
-4. FAIL: fix, verify, then a **fresh** verifier. PASS+NOTES: carry the notes into the PR.
+4. FAIL: fix, verify, then a verifier again (the same one may go on, or a fresh one), on **what changed since the last verdict** and the criteria that failed. What passed and was not touched stands. Fix what blocks the release; a limitation the change did not cause goes into the PR or an issue, not into another round. PASS+NOTES: carry the notes into the PR.
 
-The verdict holds for that exact tree; only docs may change after it. `{{PR}}` refuses without one. `hiro-harness verdict show` prints it. If the verifier cannot run, report `BLOCKED: independent verification` and stop. Your own review does not count.
+The verdict holds until the code it examined changes. Docs, tests, check settings (`review.keepVerdict`) and merges from the base branch keep it. `{{PR}}` refuses without one. `hiro-harness verdict show` prints it. If the verifier cannot run, report `BLOCKED: independent verification` and stop. Your own review does not count.

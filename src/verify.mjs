@@ -26,7 +26,7 @@
 //      worse than the baseline's. With --check, the baseline itself was not loosened.
 //   4. the steps in harness.config.json. --changed skips the full-tier ones and the ones
 //      whose `paths` match no changed file, and runs a step's `changed` command (with
-//      {files}) when it has one. A change to a fullRunTriggers file makes it a full run; a
+//      {files}) when it has one. A fullRunTriggers file (none by default) makes it a full run; a
 //      change only to docsOnly files runs no step. --staged runs only steps with `staged`.
 //
 // A green run records the tree's fingerprint in the git dir, per mode. The Stop hook and
@@ -697,8 +697,13 @@ async function runSteps(list, files, tier) {
     }
     const template = tier === 'staged' ? step.staged : tier === 'changed' ? step.changed : null;
     const present = (scoped ?? []).filter((file) => existsSync(join(root, file)));
-    // A step's file list holds files that exist; with only deletions it runs in full.
-    const command = template && present.length > 0 ? template.replaceAll('{files}', present.map(quote).join(' ')) : step.run;
+    // A step's file list holds files that exist. With only deletions there is nothing to hand
+    // it, and running it in full is CI's.
+    if (template && present.length === 0) {
+      summary.push(`${step.name}: skipped (the changed files that match were deleted; CI runs it in full)`);
+      continue;
+    }
+    const command = template ? template.replaceAll('{files}', present.map(quote).join(' ')) : step.run;
     console.log(`\n--- ${step.name}: ${command}`);
     const started = Date.now();
     const result = await runCommand(command);

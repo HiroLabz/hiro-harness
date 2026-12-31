@@ -67,7 +67,9 @@ export const DEFAULTS = {
   },
   // A pull request needs a verdict from an agent that did not write the change. `init`
   // turns it on for new projects.
-  review: { independentVerdict: false },
+  // keepVerdict: files that can change after a verdict without a new one, besides docs. They
+  // are not what the verifier examined, and CI still runs all of them.
+  review: { independentVerdict: false, keepVerdict: ['test/**', 'tests/**', '**/test/**', '**/tests/**', '**/__tests__/**', '**/*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}', '**/test_*.py', '**/*_test.{py,dart}', '**/*Test.php', 'harness.config.json', 'harness.baseline.json'] },
   // githooks: core.hooksPath is .githooks. lefthook: lefthook.yml calls the shims (init
   // writes it). integrate: husky or the project's own hooks folder calls the shims.
   // none: no git hooks (CI still holds the rules).
@@ -107,9 +109,9 @@ export const DEFAULTS = {
   coverage: { changedLines: false, report: 'coverage/coverage-final.json' },
   verify: {
     steps: [],
-    // A change to one of these makes `verify --changed` a full run: the import graph can't
-    // see what they affect.
-    fullRunTriggers: ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb', 'tsconfig*.json', '*.config.{js,mjs,cjs,ts,mts,cts}', '.env*', 'harness.config.json', '.nvmrc', '.node-version', 'pyproject.toml', 'uv.lock', '.python-version', 'conftest.py', 'poetry.lock', 'requirements*.txt', 'pubspec.yaml', 'pubspec.lock', 'analysis_options.yaml', 'composer.json', 'composer.lock', 'phpunit.xml', 'phpunit.xml.dist', 'phpstan.neon', 'phpstan.neon.dist', 'pint.json'],
+    // A change to one of these makes `verify --changed` a full run. Empty by default: a check
+    // on a developer's machine covers what changed, and CI runs the whole suite on every PR.
+    fullRunTriggers: [],
     // A change only to these runs no step, and keeps an earlier pass.
     docsOnly: ['*.md', '*.mdx', 'docs/**'],
     // The git pre-commit hook runs `verify --staged` (true), nothing (false), or "changed":

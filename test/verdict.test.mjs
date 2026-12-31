@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BRANCH, commitAll, git, harness, hook, project, readJson, scratch, writeJson } from './support.mjs';
@@ -46,6 +46,67 @@ test('pr needs a passing verdict for this exact tree, and prints it', () => {
   commitAll(cwd, 'fix: indent the thing');
   publish(cwd);
   assert.match(pr().stderr, /verdict is for another tree/, 'a whitespace change is a code change');
+});
+
+// The base branch gains a commit, and the branch merges it.
+function mergeFromBase(cwd, files) {
+  git(cwd, 'switch', '-q', 'development');
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(cwd, name), text);
+  git(cwd, 'add', '-A');
+  assert.equal(git(cwd, 'commit', '-q', '--no-verify', '-m', 'feat: from the base').status, 0);
+  git(cwd, 'switch', '-q', BRANCH);
+  const merged = git(cwd, 'merge', '-q', '--no-edit', '--no-verify', 'development');
+  assert.equal(merged.status, 0, merged.stderr);
+}
+
+test('tests, check settings and a merge from the base keep the verdict, here and in CI', () => {
+  const { cwd, pr, record } = ready();
+  assert.equal(record('PASS').status, 0);
+  const verified = head(cwd);
+  mkdirSync(join(cwd, 'tests'));
+  writeFileSync(join(cwd, 'tests/test_a.py'), 'def test_a():\n    assert 1 + 1 == 2\n');
+  commitAll(cwd, 'test: cover the thing');
+  const config = readJson(cwd, 'harness.config.json');
+  writeJson(cwd, 'harness.config.json', { ...config, verify: { ...config.verify, fullRunTriggers: [] } });
+  commitAll(cwd, 'build: change a check setting');
+  mergeFromBase(cwd, { 'theirs.txt': 'reviewed in its own pull request' });
+  publish(cwd);
+  const kept = pr();
+  assert.equal(kept.status, 0, kept.stderr);
+  const checked = ci(cwd)(section(verified));
+  assert.equal(checked.status, 0, checked.stderr);
+});
+
+test('a file both the branch and the base changed needs a new verdict, for that file only', () => {
+  const { cwd, pr, record } = ready();
+  const lines = (first, last) => `${[first, ...'bcdefgh', last].join('\n')}\n`;
+  git(cwd, 'switch', '-q', 'development');
+  writeFileSync(join(cwd, 'shared.txt'), lines('a', 'i'));
+  git(cwd, 'add', '-A');
+  git(cwd, 'commit', '-q', '--no-verify', '-m', 'feat: shared');
+  git(cwd, 'switch', '-q', BRANCH);
+  git(cwd, 'merge', '-q', '--no-edit', '--no-verify', 'development');
+  writeFileSync(join(cwd, 'shared.txt'), lines('ours', 'i'));
+  commitAll(cwd, 'feat: change the shared file');
+  assert.equal(record('PASS').status, 0);
+  const verified = head(cwd);
+  mergeFromBase(cwd, { 'shared.txt': lines('a', 'theirs'), 'theirs.txt': 'x' });
+  publish(cwd);
+  assert.match(pr().stderr, /changed after it: shared\.txt\. Ask for a check of what changed since/);
+  assert.match(ci(cwd)(section(verified)).stderr, /code changed after it: shared\.txt\./);
+});
+
+test('undoing part of the change after the verdict needs a new one', () => {
+  const { cwd, pr, record } = ready();
+  writeFileSync(join(cwd, 'b.txt'), 'b');
+  commitAll(cwd, 'feat: add b');
+  assert.equal(record('PASS').status, 0);
+  const verified = head(cwd);
+  rmSync(join(cwd, 'b.txt'));
+  commitAll(cwd, 'fix: drop b');
+  publish(cwd);
+  assert.match(pr().stderr, /changed after it: b\.txt/);
+  assert.match(ci(cwd)(section(verified)).stderr, /changed after it: b\.txt/);
 });
 
 test('a verdict needs evidence of old and new, every criterion, and a clean tree', () => {

@@ -31,6 +31,8 @@ Run one plain command per call: no `cd … &&`, pipes, redirections or `$(…)`.
 
 8. Record it: `node node_modules/hiro-harness/bin/hiro-harness.mjs verdict record --result PASS --report <tmp>/report.md`
 
+**A check after an earlier verdict** covers what changed since that verdict's commit (`git diff <that sha>..HEAD`), the criteria that failed, and what the change could break. Carry the other results over from the earlier report and say so: `<criterion> (checked at <sha>, not touched since): PASS`. Do not start the whole examination again.
+
 FAIL when any criterion is not met or not shown, existing behaviour broke, or the base and head could not both be observed. PASS+NOTES for things a person should know that break nothing. A new feature's old behaviour is what the base does without it.
 
 Never edit, commit or push: a verdict on code you changed is not independent. Return the verdict and report.

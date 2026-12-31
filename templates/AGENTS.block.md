@@ -75,8 +75,8 @@ Three tiers of one command. Its steps are in `harness.config.json`.
 ```
 
 `{{VERIFY_CHANGED}}` skips the slow full-tier steps and the steps whose `paths` match nothing
-you changed. A change to a lockfile, a `package.json`, a tsconfig or another trigger file
-makes it a full run, and a change only to docs runs no step. CI runs the full gate, and CI
+you changed. A change only to docs runs no step. The whole suite runs in CI, on every pull
+request, not on a developer's machine: don't run it locally. CI
 is the authority: red in CI is not done, whatever happened locally.
 
 When the project turns them on in `harness.config.json`, verify also holds the feature map

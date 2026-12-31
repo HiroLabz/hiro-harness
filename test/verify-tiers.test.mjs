@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -62,18 +62,40 @@ test('--changed hands a step only its own changed files', () => {
   assert.deepEqual(ran(), ["src/a.ts src/it's.ts"]);
 });
 
-test('a change to a trigger file makes --changed a full run', () => {
+test('--changed never becomes a full run, unless the project names trigger files', () => {
   const cwd = project();
   const ran = recorder(cwd, [
+    { name: 'types', run: 'node record.mjs types' },
     { name: 'web', run: 'node record.mjs web', paths: ['src/**'] },
     { name: 'build', run: 'node record.mjs build', tier: 'full' },
   ]);
   const pkg = readJson(cwd, 'package.json');
   writeJson(cwd, 'package.json', { ...pkg, version: '1.0.1' });
+  const scoped = harness(cwd, 'verify', ['--changed']);
+  assert.equal(scoped.status, 0, scoped.stderr);
+  assert.deepEqual(ran(), ['types'], 'a manifest change runs only the steps it matches');
+  assert.doesNotMatch(scoped.stdout, /so this is a full run/);
+
+  const config = readJson(cwd, 'harness.config.json');
+  writeJson(cwd, 'harness.config.json', { ...config, verify: { ...config.verify, fullRunTriggers: ['package.json'] } });
+  const full = harness(cwd, 'verify', ['--changed']);
+  assert.equal(full.status, 0, full.stderr);
+  assert.deepEqual(ran().slice(-3), ['types', 'web', 'build']);
+  assert.match(full.stdout, /package\.json changed, so this is a full run/);
+});
+
+test('--changed does not run a whole suite because a test file was deleted', () => {
+  const cwd = project();
+  mkdirSync(join(cwd, 'src'));
+  writeFileSync(join(cwd, 'src/a.ts'), 'export const a = 1;\n');
+  commitAll(cwd, 'feat: add a');
+  git(cwd, 'branch', '-f', 'development');
+  const ran = recorder(cwd, [{ name: 'suite', run: 'node record.mjs all', changed: 'node record.mjs {files}', paths: ['src/**'] }]);
+  rmSync(join(cwd, 'src/a.ts'));
   const result = harness(cwd, 'verify', ['--changed']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(ran(), ['web', 'build']);
-  assert.match(result.stdout, /package\.json changed, so this is a full run/);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(ran(), []);
+  assert.match(result.stdout, /suite: skipped \(the changed files that match were deleted; CI runs it in full\)/);
 });
 
 test('a docs-only change runs no step', () => {
